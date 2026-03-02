@@ -9,7 +9,7 @@ User=ibpi
 WorkingDirectory=/home/ibpi/aql-agent
 EnvironmentFile=/home/ibpi/aql-agent/.env
 ExecStart=/usr/bin/node /home/ibpi/aql-agent/dist/index.js
-Restart=on-failure
+Restart=always
 RestartSec=10
 
 # Logging

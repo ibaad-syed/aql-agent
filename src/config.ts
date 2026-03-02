@@ -13,6 +13,8 @@ export interface Settings {
   enabledChannels: string[];
   slackBotToken?: string;
   slackAppToken?: string;
+  heartbeatIntervalMs: number;
+  heartbeatChannel: string;
 }
 
 function loadSystemPrompt(): string {
@@ -37,5 +39,10 @@ export function loadSettings(): Settings {
       .filter(Boolean),
     slackBotToken: process.env.SLACK_BOT_TOKEN,
     slackAppToken: process.env.SLACK_APP_TOKEN,
+    heartbeatIntervalMs: parseInt(
+      process.env.HEARTBEAT_INTERVAL_MS ?? "300000",
+      10,
+    ),
+    heartbeatChannel: process.env.HEARTBEAT_CHANNEL ?? "cli:local",
   };
 }

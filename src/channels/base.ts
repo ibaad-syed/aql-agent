@@ -5,6 +5,8 @@ export type MessageHandler = (message: Message) => Promise<string>;
 export abstract class Channel {
   protected handler?: MessageHandler;
 
+  abstract get type(): string;
+
   onMessage(handler: MessageHandler): void {
     this.handler = handler;
   }

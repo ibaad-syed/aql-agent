@@ -13,6 +13,7 @@
     "@ai-sdk/anthropic": "^3",
     "@ai-sdk/mcp": "^1",
     "@slack/bolt": "^4",
+    "cron-parser": "^5",
     "dotenv": "^16",
     "zod": "^3"
   },

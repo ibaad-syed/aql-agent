@@ -4,6 +4,7 @@ import { Channel } from "./base.js";
 import { createMessage } from "../models.js";
 
 export class CLIChannel extends Channel {
+  get type() { return "cli"; }
   private running = false;
 
   async start(): Promise<void> {

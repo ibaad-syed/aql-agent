@@ -13,6 +13,7 @@ interface SlackMessageEvent {
 }
 
 export class SlackChannel extends Channel {
+  get type() { return "slack"; }
   private app: App;
   private botUserId = "";
 

@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Back up the bot's mind (SOUL.md, memory/, people/, state/; never .env or other secrets) to other machines over ssh.
+#   tools/backup            make one dated archive and copy it to every target in BACKUP_TARGETS (from .env)
+# BACKUP_TARGETS: space-separated `kind:user@host:dir`, kind = unix or windows, e.g.
+#   BACKUP_TARGETS="unix:me@laptop:aql-backup windows:me@pc:D:/aql-backup"
+# Keeps the newest BACKUP_KEEP (default 14) archives per target. Prints nothing when all is well; prints a BRAIN:
+# line when a target fails (an asleep laptop is normal, so it only complains when every target failed).
+set -uo pipefail
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+targets="${BACKUP_TARGETS:-$(grep -E '^BACKUP_TARGETS=' "$HERE/.env" 2>/dev/null | cut -d= -f2- | tr -d '"')}"
+keep="${BACKUP_KEEP:-14}"
+[ -n "$targets" ] || { echo "BRAIN: backup has no BACKUP_TARGETS in .env"; exit 0; }
+name="aql-mind-$(date +%Y%m%d-%H%M).tar.gz"
+tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+items=(); for p in SOUL.md memory people state; do [ -e "$HERE/$p" ] && items+=("$p"); done
+tar -czf "$tmp/$name" -C "$HERE" --exclude='*.lock' "${items[@]}" || { echo "BRAIN: backup could not build the archive"; exit 1; }
+ok=0; failed=()
+SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10)
+for t in $targets; do
+  kind="${t%%:*}"; rest="${t#*:}"; host="${rest%%:*}"; dir="${rest#*:}"
+  if [ "$kind" = windows ]; then
+    wdir="${dir//\//\\}"
+    "${SSH[@]}" "$host" "if not exist \"$wdir\" mkdir \"$wdir\"" >/dev/null 2>&1 \
+      && scp -q -o BatchMode=yes -o ConnectTimeout=10 "$tmp/$name" "$host:$dir/$name" \
+      && "${SSH[@]}" "$host" "powershell -NoProfile -c \"Get-ChildItem '$dir' -Filter 'aql-mind-*.tar.gz' | Sort-Object Name -Descending | Select-Object -Skip $keep | Remove-Item\"" >/dev/null 2>&1 \
+      && ok=$((ok+1)) || failed+=("$host")
+  else
+    "${SSH[@]}" "$host" "mkdir -p '$dir'" >/dev/null 2>&1 \
+      && scp -q -o BatchMode=yes -o ConnectTimeout=10 "$tmp/$name" "$host:$dir/$name" \
+      && "${SSH[@]}" "$host" "cd '$dir' && ls -1 aql-mind-*.tar.gz | sort -r | tail -n +$((keep+1)) | while read -r f; do rm -f \"\$f\"; done" >/dev/null 2>&1 \
+      && ok=$((ok+1)) || failed+=("$host")
+  fi
+done
+[ "$ok" -gt 0 ] || echo "BRAIN: backup of my mind failed on every target (${failed[*]}); nothing was saved off this Pi"
+exit 0

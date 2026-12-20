@@ -62,8 +62,10 @@ if temp_c is not None and temp_c >= 80:
     problems.append(f"CPU at {temp_c:.0f}°C (throttles at 85)")
 if throttled and throttled not in ("0x0", ""):
     problems.append(f"throttled flags {throttled} (under-voltage or heat; bit 0 = under-voltage now)")
-if free_disk < 5:
+if free_disk < 10:  # an SD card nearly full gets slow and fragile; leave room to recover
     problems.append(f"only {free_disk:.1f} GB disk free")
+if swap_gb > 2:
+    problems.append(f"{swap_gb:.1f} GB in swap (RAM pressure; swap on the SD card is slow and wears it)")
 if avail_gb < 0.8:
     problems.append(f"only {avail_gb:.1f} GB RAM free")
 state_file = STATE / "health.json"

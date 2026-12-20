@@ -33,6 +33,12 @@ if [ -f "$words" ]; then
   if [ -n "$w" ]; then echo "PRIVATE WORDS in the push:"; echo "$w"; fail=1; fi
 fi
 
+# 4b. author and committer names/emails of the pushed commits, against the same words
+if [ -f "$words" ] && [ "$range" != HEAD ]; then
+  who=$(git log --format='%an <%ae>%n%cn <%ce>' $range 2>/dev/null | grep -i -F -f "$words" | sort -u)
+  if [ -n "$who" ]; then echo "PRIVATE WORDS in commit authors:"; echo "$who"; fail=1; fi
+fi
+
 # 5. gitleaks too, when installed
 if command -v gitleaks >/dev/null; then gitleaks git --no-banner --log-opts="$range" . || fail=1; fi
 

@@ -18,7 +18,8 @@ class ClaudeProc:
                  on_result: Callable[[str, bool, bool], None], on_exit: Callable[[int], None] | None = None,
                  resume: str | None = None, session_id: str | None = None, auth: bool = True):
         self.label = label
-        self.auth = auth  # False: env carries its own endpoint/key (the local model), so no Claude token        self.cmd = [CLAUDE_BIN, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", *args]
+        self.auth = auth  # False: env carries its own endpoint/key (the local model), so no Claude token
+        self.cmd = [CLAUDE_BIN, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", *args]
         if resume:
             self.cmd += ["--resume", resume]
         elif session_id:  # fixed id up front, so a crash before the first answer is still resumable

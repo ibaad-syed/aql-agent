@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""Post to Slack as the bot (workers: defaults to the task's conversation).
+
+  slack-say "message"                               post a message (Slack mrkdwn)
+  slack-say --file path [--file ...] ["comment"]    upload screenshots, videos, logs, etc.
+  slack-say --to <conv> "message"                   another conversation: C123 or C123/1796141145.438979 (a thread)
+"""
+
+import os
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(next((HERE / ".venv/lib").glob("python*/site-packages"))))
+sys.path.insert(0, str(HERE))
+import slackio  # noqa: E402
+from common import conv_id  # noqa: E402
+
+args = sys.argv[1:]
+conv = conv_id(os.environ["SLACK_CHANNEL"], os.environ.get("SLACK_THREAD_TS") or None) if os.environ.get("SLACK_CHANNEL") else None
+files, words = [], []
+while args:
+    a = args.pop(0)
+    if a == "--file" and args:
+        files.append(args.pop(0))
+    elif a == "--to" and args:
+        conv = args.pop(0)
+    elif a.startswith("-") and len(a) > 1 and not words:
+        sys.exit(f"unknown option {a}\n{__doc__}")
+    else:
+        words.append(a)
+if not conv:
+    sys.exit("no conversation: pass --to <conv> (or run inside a worker)")
+if not words and not files:
+    sys.exit(__doc__)
+text = " ".join(words)
+if os.environ.get("WORKER_NAME") and text.strip():  # same task tag as the MCP slack_say
+    text = f"`{os.environ['WORKER_NAME']}` {text}"
+print(slackio.post(conv, text, files))

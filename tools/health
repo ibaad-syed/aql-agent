@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""The machine's body state, one line (Linux): CPU temperature, RAM, disk, load, throttling, running workers.
+
+  health            print the line and write it to state/capacity-line.txt (the bot appends it to each message as
+                    [machine: ...]); prints BRAIN: lines when something is wrong (hot, throttled, low disk/RAM)
+  health --status   print the line only
+Script job `health` runs it every 5 min (built in).
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent.parent
+STATE = HERE / "state"
+
+
+def read(path: str) -> str:
+    try:
+        return Path(path).read_text().strip()
+    except OSError:
+        return ""
+
+
+temp = read("/sys/class/thermal/thermal_zone0/temp")
+temp_c = int(temp) / 1000 if temp.isdigit() else None
+mem = {k: int(v.split()[0]) for k, v in (ln.split(":", 1) for ln in read("/proc/meminfo").splitlines() if ":" in ln)}
+avail_gb = mem.get("MemAvailable", 0) / 1048576
+total_gb = mem.get("MemTotal", 1) / 1048576
+swap_gb = (mem.get("SwapTotal", 0) - mem.get("SwapFree", 0)) / 1048576
+disk = shutil.disk_usage("/")
+free_disk = disk.free / 1e9
+load1, load5, load15 = os.getloadavg()
+cores = os.cpu_count() or 4
+throttled = ""
+if shutil.which("vcgencmd"):
+    try:
+        throttled = subprocess.run(["vcgencmd", "get_throttled"], capture_output=True, text=True, timeout=5).stdout.strip().split("=")[-1]
+    except Exception:
+        pass
+try:
+    w = json.loads((STATE / "workers.json").read_text())
+    running = sum(1 for r in w.values() if r.get("status") == "running")
+except Exception:
+    running = 0
+up = float(read("/proc/uptime").split()[0] or 0) if read("/proc/uptime") else 0
+
+line = (f"{temp_c:.0f}°C, " if temp_c is not None else "") + \
+    f"ram {avail_gb:.1f}/{total_gb:.0f} GB free, swap {swap_gb:.1f} GB, disk {free_disk:.0f} GB free, " \
+    f"load {load15 / cores:.2f}/core, {running} workers, up {up / 86400:.1f}d" + \
+    (f", throttled {throttled}" if throttled and throttled != "0x0" else "")
+if "--status" in sys.argv:
+    print(line)
+    sys.exit(0)
+STATE.mkdir(exist_ok=True)
+(STATE / "capacity-line.txt").write_text(line + "\n")
+problems = []
+if temp_c is not None and temp_c >= 80:
+    problems.append(f"CPU at {temp_c:.0f}°C (throttles at 85)")
+if throttled and throttled not in ("0x0", ""):
+    problems.append(f"throttled flags {throttled} (under-voltage or heat; bit 0 = under-voltage now)")
+if free_disk < 5:
+    problems.append(f"only {free_disk:.1f} GB disk free")
+if avail_gb < 0.8:
+    problems.append(f"only {avail_gb:.1f} GB RAM free")
+state_file = STATE / "health.json"
+st = json.loads(state_file.read_text()) if state_file.exists() else {}
+key = "|".join(sorted(p.split(" ")[0] for p in problems))
+if problems and (key != st.get("key") or time.time() - st.get("at", 0) > 6 * 3600):
+    print("BRAIN: your machine is unwell: " + "; ".join(problems) + f". Now: {line}")
+    st = {"key": key, "at": time.time()}
+elif not problems:
+    st = {}
+state_file.write_text(json.dumps(st))

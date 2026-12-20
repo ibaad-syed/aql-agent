@@ -1,0 +1,22 @@
+[Unit]
+Description=AQL: one Claude across Slack (brain + workers)
+After=network-online.target ollama.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__USER__
+WorkingDirectory=__DIR__
+Environment=HOME=__HOME__
+Environment=PATH=__HOME__/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=__DIR__/start.sh
+Restart=always
+RestartSec=5
+# stop the whole tree (brain, workers, their shells); the bot resumes workers on start
+KillMode=control-group
+TimeoutStopSec=20
+StandardOutput=append:__DIR__/bot.log
+StandardError=append:__DIR__/bot.log
+
+[Install]
+WantedBy=multi-user.target

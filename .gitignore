@@ -1,6 +1,17 @@
-node_modules/
-dist/
-data/
+# secrets and machine state: never in git
 .env
-*.log
-.DS_Store
+.env.*
+!.env.example
+.secrets/
+admins.json
+sessions.json
+state/
+files/
+bot.log
+.venv/
+__pycache__/
+*.bak-*
+# the bot's own mind: grown on the machine, never pushed (template/ holds the starting point)
+SOUL.md
+memory/
+people/

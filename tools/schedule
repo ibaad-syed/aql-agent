@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""Scheduled jobs: each run starts a worker with the task, posting into the conversation.
+
+  schedule add --conv <conv> --for <slack user id> --name <slug> --when "<when>" [--quiet] [--command "<sh>" [--timeout s]] "task"
+      <when>: cron expression in local time ("0 9 * * 1-5" = weekdays 9:00), "every 30m" / "every 6h" / "every 1d",
+              or "once 2026-12-02 15:00". --quiet: post only if there's something worth reporting.
+      --command: script mode (admins): run this shell command from the bot repo instead of a worker; stdout is posted,
+              "BRAIN:" lines go to the brain, 3 failed runs in a row go to the brain. --timeout: seconds (default 300).
+  schedule command <id> "<sh>" [--timeout s]    set a job's command ("" = back to a worker)
+  schedule list
+  schedule run <id>       run now
+  schedule pause <id> | schedule resume <id> | schedule remove <id>
+"""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _api import call, take  # noqa: E402
+
+a = sys.argv[1:]
+if not a or a[0] in ("-h", "--help", "help"):
+    sys.exit(__doc__)
+cmd = a.pop(0)
+if cmd == "add":
+    conv, user, name, when = take(a, "--conv"), take(a, "--for"), take(a, "--name"), take(a, "--when")
+    quiet = take(a, "--quiet", False)
+    command, timeout = take(a, "--command"), take(a, "--timeout")
+    task = " ".join(a).strip()
+    if not (conv and user and when and task):
+        sys.exit(__doc__)
+    call("schedule.add", {"conv": conv, "for": user, "name": name or "job", "when": when, "quiet": quiet, "task": task,
+                          "command": command, "timeout": int(timeout or 300)})
+elif cmd == "command" and a:
+    timeout = take(a, "--timeout")
+    if len(a) != 2:
+        sys.exit(__doc__)
+    call("schedule.command", {"id": a[0], "command": a[1], "timeout": int(timeout) if timeout else None})
+elif cmd == "list":
+    call("schedule.list", {})
+elif cmd in ("run", "pause", "resume", "remove") and len(a) == 1:
+    call(f"schedule.{cmd}", {"id": a[0]})
+else:
+    sys.exit(__doc__)

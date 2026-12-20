@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""Idle -> a proactive pass: when nothing has happened for a while, think, look around, and do something useful.
+
+Script-mode job (every 10 min, built in). Prints one BRAIN: line when ALL hold:
+  - no worker is running (state/workers.json status "running")
+  - nothing was journaled for IDLE_MIN minutes (memory/journal/<today>.md mtime)
+  - the last proactive pass started at least COOLDOWN_H hours ago (state/idle-reflect.json)
+The brain then decides what to do (memory/proactive.md, which it writes itself). --dry-run prints the decision only.
+"""
+import json
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent.parent
+IDLE_MIN = 60
+COOLDOWN_H = 3
+STATE = HERE / "state" / "idle-reflect.json"
+
+dry = "--dry-run" in sys.argv
+now = time.time()
+
+try:
+    w = json.loads((HERE / "state" / "workers.json").read_text())
+    w = w.get("workers", w)
+    running = [v.get("name") for v in (w.values() if isinstance(w, dict) else w) if v.get("status") == "running"]
+except Exception:
+    running = []
+
+journals = sorted((HERE / "memory" / "journal").glob("*.md"))
+last_activity = journals[-1].stat().st_mtime if journals else 0
+idle_min = (now - last_activity) / 60
+
+state = json.loads(STATE.read_text()) if STATE.exists() else {}
+since_last_h = (now - state.get("last_pass", 0)) / 3600
+
+ok = not running and idle_min >= IDLE_MIN and since_last_h >= COOLDOWN_H
+if dry:
+    print(f"running={running} idle={idle_min:.0f}m since_last_pass={since_last_h:.1f}h -> {'FIRE' if ok else 'wait'}")
+    sys.exit(0)
+if ok:
+    state["last_pass"] = now
+    STATE.write_text(json.dumps(state))
+    print(f"BRAIN: idle for {idle_min:.0f} min with no workers running. Time for one proactive pass, per "
+          f"memory/proactive.md: pick what is most worth doing (an open loop, a small improvement to yourself, something "
+          f"you are curious about), do it in one worker or quietly yourself, and journal what you found.", flush=True)

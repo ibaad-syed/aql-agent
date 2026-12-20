@@ -1,180 +1,125 @@
-# aql-agent
+# AQL: one Claude across Slack, living on a Raspberry Pi
 
-An intelligent, curious, autonomous AI agent that runs locally on a Raspberry Pi 5. Designed to think, remember, browse the web, execute code, and interact through multiple channels -- all on low-cost, low-power hardware.
+A Slack agent that runs on a small always-on computer. Every DM, group DM and channel thread its Slack app is part
+of streams into **one long-lived Claude Code session, the brain**. The brain answers small things itself and hands
+real work to **workers**: background Claude Code sessions that post their own progress and final answer. It runs
+**scheduled jobs**, keeps a **journal**, and **dreams** every night: it folds the day into long-term memory, reflects,
+and edits its own notes and soul. A **local model** (Ollama) does cheap jobs, and can be the whole brain for a while.
 
-Built with the Vercel AI SDK and Claude. The long-term goal is a fully autonomous system with persistent memory, vision, and physical movement -- starting with intelligence.
+```
+Slack app (Socket Mode) ──► bot.py ──► brain (claude -p stream-json; Opus by default, switchable in chat)
+                                        │  worker start/send/stop/show/list   schedule add/list/run/pause/remove
+                                        ▼
+                          agent.py control API (127.0.0.1:18790)
+                                        │
+                          workers (claude, one per task, per-person permissions, MAX_WORKERS at once)
+                                        └──► slack_say / final answer ──► Slack
+local-llm ──► Ollama (qwen3:4b on the CPU)        tools/health ──► [machine: 52°C, ram …] on every message
+```
 
-## Vision
+This version is for a Raspberry Pi 5 (8 GB) on Raspberry Pi OS (Debian 13, aarch64), but any Linux box works.
+The old TypeScript bot is on the `legacy-v1` branch (tag `v1-legacy`).
 
-This project is building toward a truly autonomous local AI system:
+## Setup on a fresh Pi
 
-- **Now**: Intelligence and memory -- an always-on agent that can reason, search the web, run code, browse pages, and remember things across conversations
-- **Next**: Vision -- camera input for understanding the physical environment
-- **Later**: Movement -- motor control for physical interaction with the world
-
-The constraint is intentional: everything runs on a single Raspberry Pi 5. No cloud compute, no GPU cluster. If it can be intelligent on 8GB of RAM, it can be intelligent anywhere.
-
-## Current Capabilities
-
-- **Multi-channel communication** -- CLI for local use, Slack for remote access (socket mode)
-- **Web search and browsing** -- search the web, fetch and read pages, automate browsers via Playwright
-- **Code execution** -- sandboxed Python/Bash execution through Anthropic's server-side runtime
-- **Persistent memory** -- file-based memory that survives restarts (`data/memories/`)
-- **Tool use** -- extensible tool system with built-in + Anthropic provider + MCP tools
-- **Conversation history** -- per-channel, per-user context
-- **Self-updating** -- systemd timer pulls from git, rebuilds, and restarts every 5 minutes
-- **Always-on** -- runs headless as a systemd service
-
-## Quick Start
-
+### 1. Base packages
 ```bash
-git clone https://github.com/ibaad-syed/aql-agent.git
-cd aql-agent
-bash scripts/install.sh
+sudo apt update && sudo apt install -y git python3 python3-venv curl iw
+git clone https://github.com/<you>/aql-agent.git ~/aql-agent && cd ~/aql-agent
 ```
 
-Edit `.env` with your API keys, then:
-
+### 2. Claude Code + the long-lived token
 ```bash
-# Run interactively
-npm run dev
-
-# Or start as a service
-sudo systemctl start aql-agent
+curl -fsSL https://claude.ai/install.sh | bash        # installs ~/.local/bin/claude (linux arm64)
 ```
-
-## Configuration
-
-### Environment Variables (`.env`)
-
-| Variable | Required | Default | Description |
-|---|---|---|---|
-| `ANTHROPIC_API_KEY` | Yes | -- | Anthropic API key |
-| `AGENT_MODEL` | No | `claude-sonnet-4-5-20250929` | Claude model ID |
-| `AGENT_MAX_TURNS` | No | `25` | Max tool-calling steps per reply |
-| `ENABLED_CHANNELS` | No | `cli` | Comma-separated: `cli`, `slack` |
-| `SLACK_BOT_TOKEN` | If Slack | -- | Slack bot token (`xoxb-...`) |
-| `SLACK_APP_TOKEN` | If Slack | -- | Slack app token (`xapp-...`) |
-
-### System Prompt
-
-Edit `src/system-prompt.txt` (plain text, multi-line). Rebuild after changes.
-
-### MCP Servers (`.mcp.json`)
-
-```json
-{
-  "mcpServers": {
-    "playwright": {
-      "command": "npx",
-      "args": ["@playwright/mcp", "--headless", "--executable-path", "/usr/bin/chromium"]
-    }
-  }
-}
-```
-
-Add or remove MCP servers here. Each gets its tools merged into the agent automatically.
-
-## Development
-
+A headless Pi has no browser login, so the bot signs in with a **long-lived token** (about a year, inference only).
+Make it on any computer where you are signed in to Claude (a Claude Pro/Max plan): `claude setup-token`. Put it on
+the Pi without printing it:
 ```bash
-npm run dev      # Run with tsx (live TypeScript)
-npm run build    # Compile to dist/
-npm start        # Run compiled output
+mkdir -p ~/.secrets && chmod 700 ~/.secrets
+scp ~/.secrets/claude-oauth-token pi:.secrets/claude-oauth-token   # from that computer, or paste it into the file
+chmod 600 ~/.secrets/claude-oauth-token
+CLAUDE_CODE_OAUTH_TOKEN="$(cat ~/.secrets/claude-oauth-token)" claude -p "say ok"   # check: prints ok
 ```
+`CLAUDE_AUTH=token` (the default) makes the token the sign-in. `CLAUDE_AUTH=login` uses a normal `/login` first.
 
-### Project Structure
-
-```
-src/
-  index.ts              Entry point -- loads MCP, builds channels, wires shutdown
-  agent.ts              ToolLoopAgent wrapper with conversation history
-  config.ts             Loads .env and system-prompt.txt
-  models.ts             Message type and helpers
-  health.ts             Heartbeat logger (5-min interval)
-  system-prompt.txt     System prompt (plain text)
-  mcp.ts                MCP client loader (reads .mcp.json)
-  tools/
-    index.ts            Barrel -- merges all tools into one toolSet
-    system-info.ts      get_system_info (hostname, arch, memory, uptime)
-    get-time.ts         get_time (current UTC time)
-    anthropic.ts        Anthropic provider tools (web search, web fetch, code exec, memory)
-  channels/
-    base.ts             Abstract Channel class
-    cli.ts              Interactive readline channel
-    slack.ts            Slack socket-mode channel
-```
-
-### Adding a Tool
-
-Create `src/tools/my-tool.ts`:
-
-```ts
-import { tool } from "ai";
-import { z } from "zod";
-
-export const myTool = tool({
-  description: "Does something useful",
-  inputSchema: z.object({ query: z.string() }),
-  execute: async ({ query }) => ({ result: query.toUpperCase() }),
-});
-```
-
-Add it to `src/tools/index.ts`:
-
-```ts
-import { myTool } from "./my-tool.js";
-
-export const toolSet = {
-  // ...existing tools
-  my_tool: myTool,
-};
-```
-
-### Adding a Channel
-
-Extend the `Channel` abstract class in `src/channels/base.ts`, implement `start()`, `stop()`, and `send()`. Register it in `buildChannels()` in `src/index.ts`.
-
-## Deployment
-
-### systemd
-
-The installer sets up three systemd units:
-
-- `aql-agent.service` -- main agent process
-- `aql-agent-update.service` -- pulls git, rebuilds, restarts
-- `aql-agent-update.timer` -- triggers update check every 5 minutes
-
+### 3. Ollama + a local model
 ```bash
-sudo systemctl status aql-agent
-journalctl -u aql-agent -f          # live logs
-journalctl -u aql-agent-update -f   # update logs
+curl -fsSL https://ollama.com/install.sh | sh          # installs the ollama service
+ollama pull qwen3:4b                                    # ~2.5 GB, Q4; gemma3:4b is the other good fit for 8 GB
+tools/local-llm --stats "say hi in five words"          # check: an answer + tokens/s on stderr
 ```
+Measured on a Pi 5 (8 GB, Dec 2026): see the bot's `memory/machine.md` after install; roughly 4-6 tokens/s for
+answers. Use it for classify / summarize / gates, not judgement.
 
-### Raspberry Pi Notes
+### 4. The Slack app
+Create an app at https://api.slack.com/apps (or reuse yours). It needs:
+- **Socket Mode** on, and an **app-level token** (`xapp-`) with `connections:write`.
+- **Bot token scopes** (OAuth & Permissions): `chat:write`, `im:history`, `im:read`, `im:write`, `mpim:history`,
+  `mpim:read`, `channels:history`, `channels:read`, `groups:history`, `groups:read`, `users:read`,
+  `reactions:write` (the 👀 seen mark), `files:read` (attachments people send), `files:write` (uploads),
+  `app_mentions:read`.
+- **Event subscriptions → bot events**: `message.im`, `message.mpim`, `message.channels`, `message.groups`,
+  `app_mention`.
+- **App Home → Messages tab** on, with "Allow users to send Slash commands and messages from the messages tab".
+- Install (or reinstall after adding scopes) to the workspace; copy the bot token (`xoxb-`).
 
-- **Playwright**: The bundled Chromium from `npx playwright install` may get out of sync with `@playwright/mcp`'s playwright-core version. The `.mcp.json` points at system Chromium (`/usr/bin/chromium`) to avoid this.
-- **Memory**: The agent's memory tool stores files in `data/memories/` (gitignored). These persist across restarts.
+One app = one running bot. Two bots on one app token split the Socket Mode events between them.
 
-## Roadmap
+### 5. Configure and install
+```bash
+cp .env.example .env && chmod 600 .env && nano .env    # tokens, ALLOWED_USER_IDS, ADMIN_USER_IDS, BOT_NAME, ...
+scripts/install.sh
+```
+`install.sh` makes the venv, seeds `SOUL.md` and `memory/` from `template/` (never over what the bot has grown),
+turns on the pre-push secret scan, installs the systemd service (`<bot name>.service`: starts at boot,
+`Restart=always`), log rotation for `bot.log`, and runs `scripts/never-sleep.sh`.
 
-- [x] Core agent with tool-calling loop (ToolLoopAgent)
-- [x] CLI and Slack channels
-- [x] Anthropic provider tools (web search, web fetch, code execution)
-- [x] Persistent memory (file-based)
-- [x] Browser automation via Playwright MCP
-- [x] Auto-update from git
-- [ ] Richer memory -- structured knowledge graph, semantic retrieval
-- [ ] Scheduling -- agent-initiated actions on timers or events
-- [ ] Vision -- Pi camera integration, image understanding
-- [ ] Audio -- microphone input, speech-to-text, voice interaction
-- [ ] Movement -- servo/motor control via GPIO, physical autonomy
-- [ ] Multi-agent -- spawn sub-agents for parallel tasks
+### 6. Never sleep
+`scripts/never-sleep.sh` masks `sleep/suspend/hibernate/hybrid-sleep` targets, tells logind to ignore suspend keys
+and idle, turns off screen blanking (`raspi-config`, `consoleblank=0`) and Wi-Fi power save (NetworkManager and a
+boot service). `scripts/never-sleep.sh --check` prints the state.
 
-## Runtime Data
+### 7. Start and check
+```bash
+sudo systemctl restart aql && tail -f bot.log           # "AQL (one brain + workers) as U…" then "[api] listening"
+```
+DM the app in Slack: it answers. `sudo systemctl restart aql` and DM again: it answers again.
 
-| Path | Purpose | Gitignored |
-|---|---|---|
-| `data/memories/` | Agent memory tool storage | Yes |
-| `dist/` | Compiled JS output | Yes |
-| `.env` | Secrets and settings | Yes |
+## Talking to it
+- DM it, or @-mention it in a channel (it answers in a thread, then follows the thread).
+- Admin commands (admins only, exact phrases): `use opus` / `use sonnet` / `use haiku` / `use local` switch the
+  brain's model (a fresh brain session; memory and journal carry over), `which brain?`, `grant @user`,
+  `revoke @user`, `admins`. `stop` interrupts the workers in that conversation.
+- `use local` runs the brain on the Ollama model through Ollama's Anthropic-compatible API (Ollama ≥ 0.14). It is
+  much slower and weaker at tools; the bot says so when you switch.
+
+## Memory and soul (grown on the machine, never in git)
+- `SOUL.md`: who it is and how it wants to be. Seeded from `template/SOUL.md`; the bot edits it.
+- `memory/`: long-term notes (`MEMORY.md` is the index loaded into every prompt), `journal/` (automatic, one file a
+  day), `reflections.md`, `self-improvement.md`, `open-loops.md`, `machine.md`.
+- `people/<slack id>/CLAUDE.md`: a person's working rules, given to workers started for them.
+- Built-in jobs: `nightly-dream` (3 am: fold the journal into memory, reflect, improve), `health` (every 5 min:
+  temperature, RAM, disk, throttling → `[machine: …]` on every message; BRAIN alert when unwell), `idle-reflect`
+  (every 10 min: after an idle hour, one proactive pass).
+- `.gitignore` keeps `SOUL.md`, `memory/`, `people/`, `state/`, `files/` and `.env` out of git.
+
+## Files
+- `bot.py`: Slack intake (Socket Mode), filters, 👀, `stop`, admin and brain commands, catch-up after downtime.
+- `agent.py`: `Brain` (model switch), `Workers` (cap), `Scheduler` (cron / every / once, script jobs), control API.
+- `claude_proc.py`: a long-lived `claude -p --input-format stream-json` process (mid-turn messages, interrupt).
+- `prompts.py`: brain, worker and dream prompts (where it is, what it has; SOUL and memory index appended).
+- `mcp_tools.py`: the `bot` MCP server: slack_say/read, worker_*, schedule_*.
+- `tools/`: `slack-say`, `slack-read`, `worker`, `schedule`, `local-llm`, `health`, `idle-reflect`.
+- `scripts/`: `install.sh`, `never-sleep.sh`, `secret-scan.sh`, `hooks/pre-push`.
+
+## Not on a Pi
+- Claude in Chrome (`USE_CHROME=1`) needs desktop Chrome, the extension and a claude.ai browser login; off by default.
+- claude.ai connectors (Gmail, Drive, Docs, Calendar) come only with a browser login, not with the token.
+- Heavy builds, video renders and big models don't fit in 8 GB.
+
+## Before every push
+`scripts/secret-scan.sh` (also the pre-push hook) refuses tokens and keys (Slack, Anthropic, OpenAI, GitHub, AWS,
+Google, private keys, Slack webhooks), Slack member ids in code, private paths (`memory/`, `people/`, `state/`,
+`SOUL.md`, `.env`), and the words in `~/.config/aql/secret-scan-words` (your company or team names, kept outside the
+repo). It runs gitleaks too when installed.

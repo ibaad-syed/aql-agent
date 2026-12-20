@@ -2,7 +2,8 @@
 """Background Claude workers (each one a full Claude Code session with its own tools).
 
   worker start --conv <conv> --for <slack user id> --name <slug> [--quiet] [--continue <old-name>]
-               "task"
+               [--machine <name>] "task"     (--machine: run on another computer from machines.json, over ssh)
+  worker machines              the other computers workers can run on
   worker list [--all]          running and recent workers
   worker show <name>           status, recent activity, last answer
   worker send <name> "text"    follow-up or correction; reaches a running worker mid-task, or resumes a finished one
@@ -21,11 +22,14 @@ if not a or a[0] in ("-h", "--help", "help"):
 cmd = a.pop(0)
 if cmd == "start":
     conv, user, name = take(a, "--conv"), take(a, "--for"), take(a, "--name")
-    quiet, cont = take(a, "--quiet", False), take(a, "--continue")
+    quiet, cont, machine = take(a, "--quiet", False), take(a, "--continue"), take(a, "--machine")
     task = " ".join(a).strip()
     if not (conv and user and task):
         sys.exit(__doc__)
-    call("worker.start", {"conv": conv, "for": user, "name": name or "task", "quiet": quiet, "continue_of": cont, "task": task})
+    call("worker.start", {"conv": conv, "for": user, "name": name or "task", "quiet": quiet, "continue_of": cont, "task": task,
+                          "machine": machine})
+elif cmd == "machines":
+    call("machines", {})
 elif cmd == "list":
     call("worker.list", {"all": take(a, "--all", False)})
 elif cmd in ("show", "stop") and len(a) == 1:

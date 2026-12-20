@@ -1,0 +1,12 @@
+{
+  "_doc": "Other computers workers can run on (worker_start machine=<name>). Copy to machines.json (untracked) and fill in. Each needs ssh key access from this computer (no password prompts) and Claude Code installed (claude = its path if not on PATH; path = extra PATH there). auth: \"token\" (default) sends this bot's long-lived Claude token over the ssh pipe, needed for Macs (their keychain login doesn't work over ssh); \"own\" uses that computer's own sign-in. Keys starting with _ are ignored.",
+  "laptop": {
+    "ssh": "you@laptop-hostname",
+    "note": "my laptop (macOS): heavy builds, my repos",
+    "dir": "~/aql-work",
+    "claude": "claude",
+    "path": "$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin",
+    "auth": "token",
+    "workers": true
+  }
+}

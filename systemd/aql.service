@@ -12,8 +12,9 @@ Environment=PATH=__HOME__/.local/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=__DIR__/start.sh
 Restart=always
 RestartSec=5
-# stop the whole tree (brain, workers, their shells); the bot resumes workers on start
-KillMode=control-group
+# SIGTERM the bot alone first: it marks its workers "resume me" and stops them itself (with control-group they got
+# the signal at the same moment, died before that mark, and were recorded as failed). Whatever is left is then killed.
+KillMode=mixed
 TimeoutStopSec=20
 StandardOutput=append:__DIR__/bot.log
 StandardError=append:__DIR__/bot.log

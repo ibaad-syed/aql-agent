@@ -16,8 +16,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from answer_guard import NUDGE, is_non_answer
 import slackio
 from claude_proc import ClaudeProc
+import remote
 from common import (CLEAN_ENV, FILES_DIR, STATE_DIR, ADMINS, API_PORT, BRAIN_MODEL, HERE, WORKER_MODEL, MEMORY_DIR, OTHERS_PERMISSION_MODE, USE_CHROME, WORK_DIR, JsonState, BOT_NAME, MAX_WORKERS, LOCAL_BRAIN_MODEL, IS_BOT_TOKEN,
-                    OWNERS, PERMISSION_MODE, chunks, conv_id, journal, mode_for, parse_conv, to_mrkdwn)
+                    OWNERS, PERMISSION_MODE, _token, chunks, conv_id, journal, mode_for, parse_conv, to_mrkdwn)
 from prompts import NO_REPLY, DREAM, brain_prompt, worker_prompt
 
 API_URL = f"http://127.0.0.1:{API_PORT}/api"
@@ -312,6 +313,24 @@ class Brain:
             self.proc.kill()
 
 
+def _quiet(fn, *args) -> None:
+    try:
+        fn(*args)
+    except Exception as e:
+        print(f"[remote] {fn.__name__} failed: {e!r}")
+
+
+def remote_note(machine: str) -> str:
+    m = remote.machine(machine)
+    return (f"\n\n## You run on another computer: {machine}\n"
+            f"{BOT_NAME} started you over ssh on {machine} ({m.get('note') or m['ssh']}), not on its own machine. Ignore "
+            f"the paths, tools and limits above that belong to {BOT_NAME}'s machine (its memory folder, local-llm, the "
+            "RAM cap): you have this computer's shell, files and its own tools. You have no slack_* or worker_* tools "
+            "here. Post progress with `aql-say \"text\"` (on your PATH); your final answer is still posted for you. "
+            "Leave things on this computer as you found them (other people's terminals, apps and running jobs are "
+            "theirs), and clean up scratch files you made.")
+
+
 class Workers:
     IDLE_CLOSE = 30 * 60  # keep a finished worker's process around this long for instant follow-ups
     MAX_MINUTES = int(os.environ.get("WORKER_MAX_MINUTES", "360"))  # default cap on one stretch of work (start or resume)
@@ -334,11 +353,19 @@ class Workers:
 
     def start(self, name: str, conv: str, user: str, mode: str, task: str, quiet: bool = False,
               continue_of: str | None = None, origin: str = "brain",
-              max_minutes: int | None = None) -> dict:
+              max_minutes: int | None = None, machine: str | None = None) -> dict:
+        machine = None if machine in (None, "", "here", "local") else machine
+        if machine:
+            remote.worker_machine(machine)  # unknown or ssh-only -> error now, not after the spawn
+            if user not in ADMINS or mode != PERMISSION_MODE:
+                raise ValueError("only admins' workers run on other computers")
+            if continue_of and (self.state.data.get(continue_of) or {}).get("machine") != machine:
+                raise ValueError("continue_from needs a worker that ran on that same machine (its session lives there)")
         if conv:  # "" = a background system job with no Slack conversation (e.g. the nightly dream)
             parse_conv(conv)
-        running = [n for n, r in self.state.data.items() if r["status"] in ("running", "stopping")]
-        if len(running) >= MAX_WORKERS:  # a small machine: a few Claude sessions at once is all the RAM allows
+        # the cap is this machine's RAM: workers on other computers cost it only an ssh, so they don't count
+        running = [n for n, r in self.state.data.items() if r["status"] in ("running", "stopping") and not r.get("machine")]
+        if not machine and len(running) >= MAX_WORKERS:  # a small machine: a few Claude sessions at once is all the RAM allows
             raise ValueError(f"{len(running)} workers already running ({', '.join(running)}); the cap is {MAX_WORKERS} "
                              "(MAX_WORKERS). Wait for one to finish, stop one, or fold this into a running one with worker_send.")
         resume = None
@@ -352,16 +379,22 @@ class Workers:
             rec = {"name": name, "conv": conv, "for": user, "asker": self.names.user(user), "mode": mode, "task": task,
                    "quiet": quiet, "origin": origin, "continue_of": continue_of, "status": "running",
                    "started": time.time(), "ended": None, "session_id": resume or str(uuid.uuid4()), "last_result": "",
-                   "pid": None, "resumes": 0, "answered": False,
+                   "pid": None, "resumes": 0, "answered": False, "machine": machine,
                    "max_minutes": int(max_minutes or self.MAX_MINUTES), "run_since": time.time()}
             self.state.data[name] = rec
             self.state.save()
         intro = f"[task from {BOT_NAME}'s brain, for {rec['asker']}, conversation {conv}]\n{task}"
         if quiet:
             intro += f"\n\n(Scheduled/background run: if there's nothing worth reporting, your final answer is exactly {NO_REPLY}.)"
-        self._spawn(rec, resume, new_session=None if resume else rec["session_id"])
+        try:
+            self._spawn(rec, resume, new_session=None if resume else rec["session_id"])
+        except Exception:  # e.g. the other computer is unreachable: don't leave a "running" worker behind
+            with self.lock:
+                rec["status"], rec["ended"] = "failed", time.time()
+                self.state.save()
+            raise
         self.procs[name].send(intro)
-        print(f"[worker {name}] started for {user} in {conv} ({mode}, {origin})")
+        print(f"[worker {name}] started for {user} in {conv} ({mode}, {origin}{', on ' + machine if machine else ''})")
         journal(f"worker {name} started for {rec['asker']} in {conv or '(no conv)'}: {task}")
         return rec
 
@@ -378,11 +411,28 @@ class Workers:
         channel, thread = parse_conv(rec["conv"]) if rec["conv"] else ("", None)
         env = {"SLACK_CHANNEL": channel, "SLACK_THREAD_TS": thread or "", "AGENT_TOKEN": new_token("worker", rec["name"]),
                "AGENT_API": API_URL, "WORKER_NAME": rec["name"]}
-        args += ["--mcp-config", mcp_config(f"worker-{rec['name']}", env)]
         name = rec["name"]
+        wrap = first = None
+        if rec.get("machine"):  # another computer, over ssh (remote.py): no MCP tools there, aql-say for progress
+            m = rec["machine"]
+            prompt = args[args.index("--append-system-prompt") + 1] + remote_note(m)
+            args = [a for a in args if a != "--chrome"]
+            i = args.index("--append-system-prompt")
+            del args[i:i + 2]
+            ssh_argv, info = remote.prepare(m, name, prompt, {"AGENT_TOKEN": env["AGENT_TOKEN"], "WORKER_NAME": name},
+                                            API_PORT)
+            wrap = lambda claude_args: [*ssh_argv, remote.command(m, info, claude_args)]
+            if remote.wants_token(m):
+                first = _token().get("CLAUDE_CODE_OAUTH_TOKEN")
+                if not first:
+                    raise remote.RemoteError(f"{m} needs this bot's Claude token (auth \"token\") and there is none; "
+                                             "set CLAUDE_TOKEN_FILE, or \"auth\": \"own\" for that machine")
+        else:
+            args += ["--mcp-config", mcp_config(f"worker-{rec['name']}", env)]
         proc = ClaudeProc(f"worker {name}", args, WORK_DIR, env,
                           on_result=lambda r, e, w: self._on_result(name, r, e, w),
-                          on_exit=lambda code: self._on_exit(name, code), resume=resume, session_id=new_session)
+                          on_exit=lambda code: self._on_exit(name, code), resume=resume, session_id=new_session,
+                          wrap=wrap, first_line=first)
         proc.start()
         with self.lock:
             self.procs[name] = proc
@@ -590,6 +640,8 @@ class Workers:
         def kill():
             try:
                 proc.kill()
+                if rec.get("machine"):  # closing ssh may leave claude running there
+                    remote.kill_session(rec["machine"], rec.get("session_id") or proc.session_id or "")
             except Exception as e:
                 print(f"[worker {name}] kill failed: {e!r}")
         threading.Thread(target=kill, daemon=True).start()
@@ -613,7 +665,7 @@ class Workers:
             p = self.procs.get(r["name"])
             busy = f"running {ago(r['started'])}" if r["status"] == "running" else f"{r['status']} {ago(r['ended'])} ago"
             last = (p.activity[-1] if p and p.activity else "")[:100]
-            out.append(f"{r['name']} | {busy} | conv={r['conv']} | for {r['asker']} | {r['mode']} | {r['task'][:80]!r}"
+            out.append(f"{r['name']}{' @' + r['machine'] if r.get('machine') else ''} | {busy} | conv={r['conv']} | for {r['asker']} | {r['mode']} | {r['task'][:80]!r}"
                        + (f" | last: {last}" if last and r["status"] == "running" else ""))
         return "\n".join(out)
 
@@ -662,7 +714,13 @@ class Workers:
                     rec["resumes"] += 1
                     rec["status"], rec["run_since"] = "running", time.time()
                     self.state.save()
-                    self._spawn(rec, rec["session_id"])
+                    try:
+                        self._spawn(rec, rec["session_id"])
+                    except Exception as e:  # its other computer is unreachable now: report it, keep the bot starting
+                        rec["status"], rec["ended"] = "failed", time.time()
+                        self.brain.deliver(f"[worker {name} lost | conv={rec['conv']}] Couldn't resume it after the restart "
+                                           f"({str(e)[:200]}). `worker send {name} \"continue\"` retries.")
+                        continue
                     self.procs[name].send("[system] The bot restarted while you were working. Continue the task where you "
                                           "left off (check what you already did first; don't redo finished steps). Background commands and "
                                           "subagents you started were killed by the restart: re-run what you still need, and don't end "
@@ -678,6 +736,13 @@ class Workers:
         self.shutting_down = True
         for p in list(self.procs.values()):
             p.kill()
+        far = [(r["machine"], r.get("session_id")) for r in self.state.data.values()
+               if r.get("machine") and r["status"] in ("running", "stopping", "idle")]
+        ts = [threading.Thread(target=lambda m=m, s=s: _quiet(remote.kill_session, m, s or ""), daemon=True) for m, s in far]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join(8)
 
 
 # ---------------------------------------------------------------- scheduler
@@ -955,9 +1020,19 @@ class Api:
             mode, why = self.mode(caller, a["conv"], a["for"])
             rec = w.start(a.get("name") or "task", a["conv"], a["for"], mode, a["task"], bool(a.get("quiet")),
                           a.get("continue_of"), origin=caller[0] if caller[0] == "brain" else f"worker:{caller[1]}",
-                          max_minutes=a.get("max_minutes"))
-            return (f"started worker {rec['name']} ({mode}{'; downgraded: ' + why if why else ''}) for {rec['asker']} "
+                          max_minutes=a.get("max_minutes"), machine=a.get("machine"))
+            return (f"started worker {rec['name']} ({mode}{', on ' + rec['machine'] if rec.get('machine') else ''}{'; downgraded: ' + why if why else ''}) for {rec['asker']} "
                     f"in {rec['conv']}" + (f". Note: {rec['note']}" if rec.get("note") else ""))
+        if cmd == "slack.say":  # remote workers' aql-say: only into that worker's own conversation
+            if caller[0] != "worker":
+                raise PermissionError("slack.say is for remote workers")
+            rec = self.workers.state.data[caller[1]]
+            if not rec["conv"] or not (a.get("text") or "").strip():
+                raise ValueError("nothing to post, or this worker has no conversation")
+            slackio.post(rec["conv"], f"`{rec['name']}` {a['text'].strip()}")
+            return f"posted to {rec['conv']}"
+        if cmd == "machines":
+            return remote.describe() or "no other machines (machines.json is empty or missing)"
         if cmd == "worker.list":
             return w.list(bool(a.get("all")))
         if cmd == "worker.show":

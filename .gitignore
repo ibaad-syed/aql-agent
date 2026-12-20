@@ -15,3 +15,5 @@ __pycache__/
 /SOUL.md
 /memory/
 /people/
+# other computers workers can run on (hosts, users): local only, see machines.example.json
+/machines.json

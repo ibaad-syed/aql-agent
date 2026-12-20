@@ -225,6 +225,31 @@ def on_message(event, client):
         print(f"Failed to handle message {event.get('channel')}/{event.get('ts')}: {e!r}")
 
 
+_channel_types: dict[str, str] = {}
+
+
+def channel_type_of(channel: str) -> str:
+    """app_mention events carry no channel_type: work it out (D = 1:1 DM; else ask Slack once and cache)."""
+    if channel.startswith("D"):
+        return "im"
+    if channel not in _channel_types:
+        c = app.client.conversations_info(channel=channel)["channel"]
+        _channel_types[channel] = ("mpim" if c.get("is_mpim") else "im" if c.get("is_im")
+                                   else "group" if c.get("is_private") else "channel")
+    return _channel_types[channel]
+
+
+@app.event("app_mention")
+def on_mention(event, client):
+    """An @-mention. Slack sends it even when the app has no message.* event for that kind of conversation (a group
+    DM without message.mpim, a channel without message.channels), so it is the one way in there. When the matching
+    message event also arrives, first_seen drops the second copy."""
+    try:
+        process({**event, "channel_type": event.get("channel_type") or channel_type_of(event["channel"])})
+    except Exception as e:
+        print(f"Failed to handle mention {event.get('channel')}/{event.get('ts')}: {e!r}")
+
+
 def catch_up(since: float | None) -> None:
     """Hand the brain messages that arrived while the bot was down (DMs, group DMs, and threads it was in)."""
     if not since:

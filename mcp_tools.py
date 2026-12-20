@@ -51,16 +51,24 @@ def slack_read(conv: str, limit: int = 30) -> str:
 
 @server.tool()
 def worker_start(conv: str, for_user: str, name: str, task: str, quiet: bool = False, continue_from: str | None = None,
-                 max_minutes: int | None = None) -> str:
+                 max_minutes: int | None = None, machine: str | None = None) -> str:
     """Start a background worker: a full Claude Code session (shell, code, git/PRs) that posts its progress and final
     answer into conv. task must contain everything it needs (who asked, what, context, links).
     for_user is the Slack user id of the person who asked; it decides permissions (admins' workers can act,
     everyone else's are read-only). quiet: only post if there's something worth reporting. continue_from: name of a
     previous worker whose session (all its context) this one continues. Only a few run at once (MAX_WORKERS; RAM).
     max_minutes: stop it after this many minutes of one stretch of work (default 360); you hear when it hits the
-    cap, and worker_send resumes it. Set it lower for small checks, higher for known long builds."""
+    cap, and worker_send resumes it. Set it lower for small checks, higher for known long builds.
+    machine: run it on another computer (a name from machines(); admins only), over ssh, with that computer's own
+    shell, files and Claude login; it doesn't count against this machine's worker cap. Omit to run here."""
     return api("worker.start", conv=conv, **{"for": for_user}, name=name, task=task, quiet=quiet, continue_of=continue_from,
-               max_minutes=max_minutes)
+               max_minutes=max_minutes, machine=machine)
+
+
+@server.tool()
+def machines() -> str:
+    """Other computers workers can run on (worker_start machine=...), from machines.json."""
+    return api("machines")
 
 
 @server.tool()

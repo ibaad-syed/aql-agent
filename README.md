@@ -71,7 +71,8 @@ Create an app at https://api.slack.com/apps (or reuse yours). It needs:
   `reactions:write` (the 👀 seen mark), `files:read` (attachments people send), `files:write` (uploads),
   `app_mentions:read`.
 - **Event subscriptions → bot events**: `message.im`, `message.mpim`, `message.channels`, `message.groups`,
-  `app_mention`.
+  `app_mention`. Without a `message.*` event for a kind of conversation, only @-mentions get through there (the bot
+  handles `app_mention` for that), and follow-ups in its threads are missed.
 - **App Home → Messages tab** on, with "Allow users to send Slash commands and messages from the messages tab".
 - Install (or reinstall after adding scopes) to the workspace; copy the bot token (`xoxb-`).
 - Check what the token really has (a missing scope fails quietly, e.g. no 👀): `curl -sD- -o/dev/null -H "Authorization: Bearer $SLACK_BOT_TOKEN" https://slack.com/api/auth.test | grep -i x-oauth-scopes`. A `missing_scope` line in `bot.log` names the one to add.
@@ -108,6 +109,29 @@ DM the app in Slack: it answers. `sudo systemctl restart aql` and DM again: it a
   min before the first word). A reply takes ~15 min; the bot says so when you switch. It works for "are you there"
   and a shell check, not for real work.
 
+## Workers on other computers
+A worker can run on another computer (`worker_start machine=<name>`, `worker start --machine <name>`); the brain
+lists them with `machines()`. It is the same `claude -p` stream-json session as a local worker, run through
+`ssh <machine> "cd <dir> && exec claude -p ..."`: ssh carries the pipe, so turns, answers, mid-task messages and
+stop work as for a local worker, and the final answer is posted the same way. Use it for heavy work (builds,
+training, big models) and for a computer's own files and apps. Remote workers don't count against `MAX_WORKERS`.
+- **Machines**: `machines.json` next to the code (untracked; copy `machines.example.json`). Per machine: `ssh`
+  (user@host), `note` (what it is and its rules, shown to the brain), `dir` (work folder there), `claude` and `path`
+  (where Claude Code is when a plain ssh shell can't find it), `auth`, and `workers: false` for a machine reachable
+  by plain ssh only (Windows: its ssh shell is cmd.exe, not the POSIX shell a worker needs).
+- **Access**: this computer's ssh key (`ssh-keygen -t ed25519`) in each machine's `~/.ssh/authorized_keys`, and a
+  network between them (e.g. Tailscale). Test with `ssh -o BatchMode=yes <user@host> true`. Adding a key grants
+  access: the machine's owner decides.
+- **Sign-in**: over ssh a Mac's Claude Code can't read its keychain login ("Not logged in"). With `auth: "token"`
+  (default) the bot sends its long-lived token as the first line on the ssh pipe; the far shell reads it into
+  `CLAUDE_CODE_OAUTH_TOKEN` and execs claude, so it is never on disk or on a command line there. `auth: "own"` uses
+  that computer's own sign-in.
+- **Progress posts**: the worker has no MCP tools there. It gets `aql-say "text"` (in `~/.aql-worker/bin/`), which
+  reaches this bot's control API through a reverse tunnel ssh opens for that worker (`-R`), and posts only into the
+  worker's own conversation. Its prompt and env go in `~/.aql-worker/<name>/` (mode 600).
+- **Limits**: admins' workers only; no file uploads from there (`aql-say` is text); `continue_from` only from a
+  worker on the same machine (its session lives there). Stopping closes ssh and kills that session's claude there.
+
 ## Memory and soul (grown on the machine, never in git)
 - `SOUL.md`: who it is and how it wants to be. Seeded from `template/SOUL.md`; the bot edits it.
 - `memory/`: long-term notes (`MEMORY.md` is the index loaded into every prompt), `journal/` (automatic, one file a
@@ -122,6 +146,7 @@ DM the app in Slack: it answers. `sudo systemctl restart aql` and DM again: it a
 - `bot.py`: Slack intake (Socket Mode), filters, 👀, `stop`, admin and brain commands, catch-up after downtime.
 - `agent.py`: `Brain` (model switch), `Workers` (cap), `Scheduler` (cron / every / once, script jobs), control API.
 - `claude_proc.py`: a long-lived `claude -p --input-format stream-json` process (mid-turn messages, interrupt).
+- `remote.py`: workers on other computers over ssh (`machines.json`, the sign-in pipe, `aql-say`).
 - `prompts.py`: brain, worker and dream prompts (where it is, what it has; SOUL and memory index appended).
 - `mcp_tools.py`: the `bot` MCP server: slack_say/read, worker_*, schedule_*.
 - `tools/`: `slack-say`, `slack-read`, `worker`, `schedule`, `local-llm`, `health`, `idle-reflect`.

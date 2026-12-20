@@ -23,17 +23,22 @@ def session_exists(sid: str) -> bool:
 class ClaudeProc:
     def __init__(self, label: str, args: list[str], cwd: str, env: dict[str, str],
                  on_result: Callable[[str, bool, bool], None], on_exit: Callable[[int], None] | None = None,
-                 resume: str | None = None, session_id: str | None = None, auth: bool = True):
+                 resume: str | None = None, session_id: str | None = None, auth: bool = True,
+                 wrap: Callable[[list[str]], list[str]] | None = None, first_line: str | None = None):
+        """wrap: turns claude's arguments into the argv to run (remote.py: the same session over ssh, on another
+        computer, signed in there; its session files live there, so the local resume check is skipped)."""
         self.label = label
-        self.auth = auth  # False: env carries its own endpoint/key (the local model), so no Claude token
-        self.cmd = [CLAUDE_BIN, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", *args]
-        if resume and not session_exists(resume):  # saved but never written (a crash before the first turn)
+        self.first_line = first_line  # written before any message (remote.py: the sign-in token for the far shell)
+        self.auth = auth and wrap is None  # False: env carries its own endpoint/key (the local model), so no Claude token
+        self.cmd = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", *args]
+        if resume and wrap is None and not session_exists(resume):  # saved but never written (a crash before the first turn)
             resume, session_id = None, resume
         if resume:
             self.cmd += ["--resume", resume]
         elif session_id:  # fixed id up front, so a crash before the first answer is still resumable
             self.cmd += ["--session-id", session_id]
             resume = session_id
+        self.cmd = wrap(self.cmd) if wrap else [CLAUDE_BIN, *self.cmd]
         self.cwd, self.env = cwd, {**CLEAN_ENV, **env}
         self.on_result, self.on_exit = on_result, on_exit
         self.session_id: str | None = resume
@@ -55,6 +60,9 @@ class ClaudeProc:
         # Own process group so stop() also ends whatever the agent launched (dev servers, ffmpeg, Chrome helpers).
         self.proc = subprocess.Popen(self.cmd, cwd=self.cwd, env={**self.env, **(claude_auth_env() if self.auth else {})}, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, text=True, bufsize=1, start_new_session=True)
+        if self.first_line is not None:
+            self.proc.stdin.write(self.first_line + "\n")
+            self.proc.stdin.flush()
         threading.Thread(target=self._read, name=f"{self.label}-out", daemon=True).start()
         threading.Thread(target=self._drain_stderr, name=f"{self.label}-err", daemon=True).start()
 

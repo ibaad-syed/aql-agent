@@ -21,7 +21,7 @@ from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 
 from agent import Api, Brain, Convs, Scheduler, Slack, Workers
-from common import (BOT_NAME, LOCAL_BRAIN_MODEL, ADMINS, ALLOWED_BOTS, ADMINS_FILE, ALLOWED, APP_TOKEN, FILES_DIR, OTHERS_PERMISSION_MODE, OWNERS, PERMISSION_MODE,
+from common import (BOT_NAME, IS_BOT_TOKEN, LOCAL_BRAIN_MODEL, ADMINS, ALLOWED_BOTS, ADMINS_FILE, ALLOWED, APP_TOKEN, FILES_DIR, OTHERS_PERMISSION_MODE, OWNERS, PERMISSION_MODE,
                     USER_TOKEN, WORK_DIR, JsonState, SlackNames, conv_id, journal)
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"))
@@ -152,7 +152,7 @@ def process(event: dict, offline: bool = False) -> None:
         return  # other agents only when listed
     if user == SELF_ID:  # our own posts (brain, workers): remember them so the brain doesn't double-post
         brain.note_post(conv_id(channel, thread_ts))
-        if not offline:
+        if not offline and not IS_BOT_TOKEN:  # (a bot token's posts are journaled when sent)
             journal(f"[{names.conversation(channel)} {conv_id(channel, thread_ts)}] you: {text}")
         return
     if not first_seen(f"{channel}:{event['ts']}"):

@@ -6,7 +6,7 @@ from pathlib import Path
 
 from slack_sdk import WebClient
 
-from common import USER_TOKEN, parse_conv, to_mrkdwn
+from common import IS_BOT_TOKEN, USER_TOKEN, journal, parse_conv, to_mrkdwn
 
 _client: WebClient | None = None
 
@@ -26,6 +26,8 @@ def post(conv: str, text: str = "", files: list[str] | None = None) -> str:
         return f"posted to {conv}"
     c = client()
     text = to_mrkdwn(text.strip()) if text else ""
+    if IS_BOT_TOKEN:
+        journal(f"[{conv}] you: {text}" + (f" (+{len(files)} file(s))" if files else ""))
     if files:
         missing = [f for f in files if not Path(f).is_file()]
         if missing:

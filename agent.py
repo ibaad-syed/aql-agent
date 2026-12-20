@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from answer_guard import NUDGE, is_non_answer
 import slackio
 from claude_proc import ClaudeProc
-from common import (CLEAN_ENV, FILES_DIR, STATE_DIR, ADMINS, API_PORT, BRAIN_MODEL, HERE, WORKER_MODEL, MEMORY_DIR, OTHERS_PERMISSION_MODE, USE_CHROME, WORK_DIR, JsonState, BOT_NAME, MAX_WORKERS, LOCAL_BRAIN_MODEL,
+from common import (CLEAN_ENV, FILES_DIR, STATE_DIR, ADMINS, API_PORT, BRAIN_MODEL, HERE, WORKER_MODEL, MEMORY_DIR, OTHERS_PERMISSION_MODE, USE_CHROME, WORK_DIR, JsonState, BOT_NAME, MAX_WORKERS, LOCAL_BRAIN_MODEL, IS_BOT_TOKEN,
                     OWNERS, PERMISSION_MODE, chunks, conv_id, journal, mode_for, parse_conv, to_mrkdwn)
 from prompts import NO_REPLY, DREAM, brain_prompt, worker_prompt
 
@@ -93,6 +93,8 @@ class Slack:
 
     def post(self, conv: str, text: str) -> None:
         channel, thread = parse_conv(conv)
+        if IS_BOT_TOKEN:
+            journal(f"[{conv}] you: {text}")
         for part in list(chunks(to_mrkdwn(text))) or ["(no output)"]:
             self.client.chat_postMessage(channel=channel, thread_ts=thread, text=part)
 

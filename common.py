@@ -29,6 +29,8 @@ load_env(HERE / ".env")
 # user token (xoxp-, the bot answers as a person's account). Named USER_TOKEN for history; either works.
 USER_TOKEN = os.environ.get("SLACK_BOT_TOKEN") or os.environ["SLACK_USER_TOKEN"]
 BOT_NAME = os.environ.get("BOT_NAME", "AQL")
+# Slack doesn't echo a bot token's own posts back as events, so with one the bot journals its posts when it sends them.
+IS_BOT_TOKEN = USER_TOKEN.startswith("xoxb-")
 APP_TOKEN = os.environ["SLACK_APP_TOKEN"]  # xapp-...
 ALLOWED = {u.strip() for u in os.environ.get("ALLOWED_USER_IDS", "").split(",") if u.strip()}
 # Other agents (bot users) whose messages reach the brain like a person's (non-admin). Everything else with a bot_id is ignored.

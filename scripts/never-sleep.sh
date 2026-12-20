@@ -2,6 +2,7 @@
 # Keep a Raspberry Pi (Raspberry Pi OS / Debian) awake forever: no suspend or hibernate, no screen blanking,
 # no Wi-Fi power save. Idempotent; needs sudo. Run once at install; `scripts/never-sleep.sh --check` reports.
 set -euo pipefail
+export PATH="$PATH:/usr/sbin:/sbin"
 
 check() {
   echo "sleep targets: $(systemctl is-enabled sleep.target suspend.target hibernate.target hybrid-sleep.target 2>/dev/null | tr '\n' ' ')"

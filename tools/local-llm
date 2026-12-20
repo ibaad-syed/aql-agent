@@ -4,7 +4,7 @@ Good for: classify, summarize, extract, a yes/no gate before real work in a sche
 
   local-llm "prompt"                 answer on stdout (prompt may also come on stdin: `cat log | local-llm "summarize:"`)
   local-llm --json "prompt"          ask for a JSON answer (Ollama format=json)
-  local-llm --model gemma3:4b "..."  another pulled model (`ollama list`); default LOCAL_MODEL from .env
+  local-llm --model qwen3:4b "..."   another pulled model (`ollama list`); default LOCAL_MODEL from .env
   local-llm --stats "prompt"         also print speed (tokens/s) on stderr
   local-llm --think "prompt"         let a thinking model (qwen3) think first (slower; off by default)
 """
@@ -28,13 +28,15 @@ if not env_model:
     for line in env_file.read_text().splitlines() if env_file.exists() else []:
         if line.startswith("LOCAL_MODEL="):
             env_model = line.split("=", 1)[1].strip().strip('"')
-model = take(a, "--model") or env_model or "qwen3:4b"
+model = take(a, "--model") or env_model or "gemma3:4b"
 prompt = " ".join(a).strip()
 if not sys.stdin.isatty():
     piped = sys.stdin.read()
     prompt = f"{prompt}\n\n{piped}".strip() if piped.strip() else prompt
 if not prompt:
     sys.exit("empty prompt")
+if not think and model.startswith("qwen3"):
+    prompt += " /no_think"  # qwen3's own switch; some Ollama builds ignore think=false for it
 body = {"model": model, "prompt": prompt, "stream": False, "think": bool(think), "options": {"num_ctx": 8192}}
 if want_json:
     body["format"] = "json"
@@ -45,7 +47,11 @@ try:
         out = json.loads(r.read())
 except Exception as e:
     sys.exit(f"local model unreachable ({e}); is ollama running? `systemctl status ollama`")
-print(out.get("response", "").strip())
+import re  # noqa: E402
+answer = out.get("response", "")
+if not think:  # drop a reasoning block if the model thought anyway
+    answer = re.sub(r"(?s)^.*?</think>", "", answer) if "</think>" in answer else answer
+print(answer.strip())
 if stats and out.get("eval_duration"):
     tps = out["eval_count"] / (out["eval_duration"] / 1e9)
     pps = out.get("prompt_eval_count", 0) / (out.get("prompt_eval_duration", 1) / 1e9)

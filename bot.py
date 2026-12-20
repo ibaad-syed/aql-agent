@@ -21,7 +21,7 @@ from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 
 from agent import Api, Brain, Convs, Scheduler, Slack, Workers
-from common import (BOT_NAME, LOCAL_MODEL, ADMINS, ALLOWED_BOTS, ADMINS_FILE, ALLOWED, APP_TOKEN, FILES_DIR, OTHERS_PERMISSION_MODE, OWNERS, PERMISSION_MODE,
+from common import (BOT_NAME, LOCAL_BRAIN_MODEL, ADMINS, ALLOWED_BOTS, ADMINS_FILE, ALLOWED, APP_TOKEN, FILES_DIR, OTHERS_PERMISSION_MODE, OWNERS, PERMISSION_MODE,
                     USER_TOKEN, WORK_DIR, JsonState, SlackNames, conv_id, journal)
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"))
@@ -82,12 +82,12 @@ def handle_admin_command(channel: str, thread_ts: str | None, text: str) -> bool
             old = brain.set_model(model)
             notes = [f"brain switched {old} -> {model}. fresh session; memory and journal carry over."]
             if model == "local":
-                notes.append(f":warning: local = {LOCAL_MODEL} on the pi's cpu: much slower (a reply can take minutes) and far "
-                             "weaker at tools and judgement. `use opus` switches back.")
+                notes.append(f":warning: local = {LOCAL_BRAIN_MODEL} on the pi's cpu, no claude. measured: one shell-tool reply took "
+                             "~15 min (first word after ~11 min). shell only, no slack tools, far weaker judgement. `use opus` switches back.")
         print(f"Admin command: brain {model}")
     elif re.fullmatch(r"\s*(?:which|what)\s+brain\??\s*", text, re.I):
         model = brain.model()
-        notes = [f"brain: {model}" + (f" ({LOCAL_MODEL} via ollama)" if model == "local" else " (claude, via the token)")]
+        notes = [f"brain: {model}" + (f" ({LOCAL_BRAIN_MODEL} via ollama)" if model == "local" else " (claude, via the token)")]
     elif text.strip().lower() == "admins":
         notes = [f"<@{u}>{' (owner)' if u in OWNERS else ''}" for u in sorted(ADMINS)]
     else:

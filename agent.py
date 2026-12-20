@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from answer_guard import NUDGE, is_non_answer
 import slackio
 from claude_proc import ClaudeProc
-from common import (CLEAN_ENV, FILES_DIR, STATE_DIR, ADMINS, API_PORT, BRAIN_MODEL, HERE, WORKER_MODEL, MEMORY_DIR, OTHERS_PERMISSION_MODE, USE_CHROME, WORK_DIR, JsonState, BOT_NAME, MAX_WORKERS, LOCAL_MODEL,
+from common import (CLEAN_ENV, FILES_DIR, STATE_DIR, ADMINS, API_PORT, BRAIN_MODEL, HERE, WORKER_MODEL, MEMORY_DIR, OTHERS_PERMISSION_MODE, USE_CHROME, WORK_DIR, JsonState, BOT_NAME, MAX_WORKERS, LOCAL_BRAIN_MODEL,
                     OWNERS, PERMISSION_MODE, chunks, conv_id, journal, mode_for, parse_conv, to_mrkdwn)
 from prompts import NO_REPLY, DREAM, brain_prompt, worker_prompt
 
@@ -25,11 +25,15 @@ tokens: dict[str, tuple[str, str]] = {}  # AGENT_TOKEN -> ("brain", "") | ("work
 
 
 # ---------------------------------------------------------------- the local model as the brain ("use local")
-LOCAL_BRAIN_NOTE = f"""
-
-## You are running on the local model now
-Your owner switched your mind to {LOCAL_MODEL} on this machine's CPU (no Claude). You are slower and weaker: keep
-answers short, use one tool at a time, and say plainly when a task needs Claude ("use opus" switches back)."""
+def local_brain_prompt() -> str:
+    soul = HERE / "SOUL.md"
+    who = soul.read_text()[:1500] if soul.exists() else ""
+    return (f"You are {BOT_NAME}, an agent on a Raspberry Pi, talking with people in Slack. Right now your mind is "
+            f"{LOCAL_BRAIN_MODEL}, a small model on this machine's CPU (no Claude), so you are slow and limited. Keep "
+            f"answers short and plain. You can run shell commands with Bash (one at a time). Your notes are in "
+            f"{MEMORY_DIR}. For anything hard, say it needs Claude: your owner types \"use opus\" to switch back. "
+            f"Messages start with a [slack ...] header; your final text is the reply. Reply {NO_REPLY} to stay quiet."
+            f"\n\n{who}")
 
 
 def local_brain_env() -> dict[str, str]:
@@ -138,7 +142,7 @@ class Brain:
     """One long-lived Claude session that every Slack message, worker report and schedule event flows into.
     It has full tools for quick things and hands longer work to workers so it stays responsive."""
 
-    STUCK_AFTER = 10 * 60
+    STUCK_AFTER = 10 * 60  # 45 min on the local model (a reply takes ~15 min there)
 
     def __init__(self, slack: Slack):
         self.slack = slack
@@ -159,12 +163,15 @@ class Brain:
         env = {"AGENT_TOKEN": new_token("brain"), "AGENT_API": API_URL}
         model = self.state.data.get("model") or "opus"
         local = model == "local"
-        mcp = mcp_config("brain", env)
-        if local:  # Claude Code against Ollama's Anthropic-compatible API: same harness, the small model as the mind
+        if local:  # Claude Code against Ollama's Anthropic-compatible API, slimmed: the CPU reads ~20 prompt tokens/s,
+            # so the full brain prompt + every tool (~20K tokens) would take ~20 min before the first word. Bash only,
+            # a short system prompt, no MCP tools: its final text is posted to the one conversation that spoke.
             env.update(local_brain_env())
-        args = ["--permission-mode", PERMISSION_MODE, "--mcp-config", mcp, "--append-system-prompt", brain_prompt()
-                + (LOCAL_BRAIN_NOTE if local else "")]
-        args += ["--model", LOCAL_MODEL if local else model]
+            args = ["--permission-mode", PERMISSION_MODE, "--tools", "Bash", "--system-prompt", local_brain_prompt(),
+                    "--model", LOCAL_BRAIN_MODEL]
+        else:
+            args = ["--permission-mode", PERMISSION_MODE, "--mcp-config", mcp_config("brain", env),
+                    "--append-system-prompt", brain_prompt(), "--model", model]
         sid = self.state.data["session_id"]
         new_sid = None
         if not sid:
@@ -285,8 +292,9 @@ class Brain:
         while True:
             time.sleep(30)
             p = self.proc
-            if p and p.busy and time.time() - p.turn_started > self.STUCK_AFTER:
-                print("[brain] turn ran over 10 min; interrupting")
+            limit = self.STUCK_AFTER * (4.5 if self.model() == "local" else 1)
+            if p and p.busy and time.time() - p.turn_started > limit:
+                print(f"[brain] turn ran over {limit / 60:.0f} min; interrupting")
                 try:
                     p.interrupt()
                     time.sleep(5)

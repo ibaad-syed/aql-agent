@@ -46,11 +46,22 @@ CLAUDE_CODE_OAUTH_TOKEN="$(cat ~/.secrets/claude-oauth-token)" claude -p "say ok
 ### 3. Ollama + a local model
 ```bash
 curl -fsSL https://ollama.com/install.sh | sh          # installs the ollama service
-ollama pull qwen3:4b                                    # ~2.5 GB, Q4; gemma3:4b is the other good fit for 8 GB
+ollama pull gemma3:4b      # 3.4 GB, Q4: tools/local-llm (cheap jobs)
+ollama pull qwen3:4b       # 2.5 GB, Q4: the brain after "use local" (it can call tools; gemma3 can't)
+sudo mkdir -p /etc/systemd/system/ollama.service.d
+printf '[Service]\nEnvironment=OLLAMA_CONTEXT_LENGTH=16384\nEnvironment=OLLAMA_KEEP_ALIVE=30m\nEnvironment=OLLAMA_MAX_LOADED_MODELS=1\n' \
+  | sudo tee /etc/systemd/system/ollama.service.d/aql.conf && sudo systemctl daemon-reload && sudo systemctl restart ollama
 tools/local-llm --stats "say hi in five words"          # check: an answer + tokens/s on stderr
 ```
-Measured on a Pi 5 (8 GB, Dec 2026): see the bot's `memory/machine.md` after install; roughly 4-6 tokens/s for
-answers. Use it for classify / summarize / gates, not judgement.
+Measured on a Pi 5 (8 GB, CPU only, Ollama 0.40, Dec 2026):
+
+| model | answer speed | prompt reading | one-sentence answer | note |
+|---|---|---|---|---|
+| gemma3:4b | 4.7 tok/s | ~24 tok/s | 35 s | no thinking pause; default for `local-llm` |
+| qwen3:4b | 3.5-4.1 tok/s | ~20-24 tok/s | 160-220 s | thinks first (500-750 tokens) even with think off; a JSON classify took 4.5 s |
+| qwen3:4b as the brain (Claude Code, Bash only) | | | ~15 min | ran `date` with the Bash tool and answered right; first word after ~11 min |
+
+Use the local model for classify / summarize / gates, not judgement.
 
 ### 4. The Slack app
 Create an app at https://api.slack.com/apps (or reuse yours). It needs:
@@ -91,8 +102,10 @@ DM the app in Slack: it answers. `sudo systemctl restart aql` and DM again: it a
 - Admin commands (admins only, exact phrases): `use opus` / `use sonnet` / `use haiku` / `use local` switch the
   brain's model (a fresh brain session; memory and journal carry over), `which brain?`, `grant @user`,
   `revoke @user`, `admins`. `stop` interrupts the workers in that conversation.
-- `use local` runs the brain on the Ollama model through Ollama's Anthropic-compatible API (Ollama ≥ 0.14). It is
-  much slower and weaker at tools; the bot says so when you switch.
+- `use local` runs the brain on `LOCAL_BRAIN_MODEL` through Ollama's Anthropic-compatible API (Ollama ≥ 0.14),
+  slimmed to the Bash tool and a short prompt (a Pi reads ~20 prompt tokens/s; the full brain prompt would take ~20
+  min before the first word). A reply takes ~15 min; the bot says so when you switch. It works for "are you there"
+  and a shell check, not for real work.
 
 ## Memory and soul (grown on the machine, never in git)
 - `SOUL.md`: who it is and how it wants to be. Seeded from `template/SOUL.md`; the bot edits it.

@@ -49,7 +49,8 @@ MEMORY_DIR = HERE / "memory"
 FILES_DIR = HERE / "files"
 TOOLS_DIR = HERE / "tools"
 MAX_WORKERS = int(os.environ.get("MAX_WORKERS", "2"))  # workers running at once (each claude is ~300-500 MB)
-LOCAL_MODEL = os.environ.get("LOCAL_MODEL", "qwen3:4b")  # Ollama model behind tools/local-llm
+LOCAL_MODEL = os.environ.get("LOCAL_MODEL", "gemma3:4b")  # Ollama model behind tools/local-llm (cheap jobs)
+LOCAL_BRAIN_MODEL = os.environ.get("LOCAL_BRAIN_MODEL", "qwen3:4b")  # "use local": needs tool calling (gemma3 has none)
 
 # If launched from inside another Claude Code session, inherited CLAUDE_* vars make the child `claude`
 # try to borrow that host's login and fail. Strip them so it uses its own login.

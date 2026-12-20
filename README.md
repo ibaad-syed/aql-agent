@@ -66,7 +66,7 @@ Use the local model for classify / summarize / gates, not judgement.
 ### 4. The Slack app
 Create an app at https://api.slack.com/apps (or reuse yours). It needs:
 - **Socket Mode** on, and an **app-level token** (`xapp-`) with `connections:write`.
-- **Bot token scopes** (OAuth & Permissions): `chat:write`, `im:history`, `im:read`, `im:write`, `mpim:history`,
+- **Bot token scopes** (OAuth & Permissions): `chat:write`, `im:history`, `im:read`, `im:write` (opening DMs), `mpim:history`,
   `mpim:read`, `channels:history`, `channels:read`, `groups:history`, `groups:read`, `users:read`,
   `reactions:write` (the 👀 seen mark), `files:read` (attachments people send), `files:write` (uploads),
   `app_mentions:read`.
@@ -74,6 +74,7 @@ Create an app at https://api.slack.com/apps (or reuse yours). It needs:
   `app_mention`.
 - **App Home → Messages tab** on, with "Allow users to send Slash commands and messages from the messages tab".
 - Install (or reinstall after adding scopes) to the workspace; copy the bot token (`xoxb-`).
+- Check what the token really has (a missing scope fails quietly, e.g. no 👀): `curl -sD- -o/dev/null -H "Authorization: Bearer $SLACK_BOT_TOKEN" https://slack.com/api/auth.test | grep -i x-oauth-scopes`. A `missing_scope` line in `bot.log` names the one to add.
 
 One app = one running bot. Two bots on one app token split the Socket Mode events between them.
 

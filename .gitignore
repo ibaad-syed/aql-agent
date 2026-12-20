@@ -5,13 +5,13 @@
 .secrets/
 admins.json
 sessions.json
-state/
-files/
+/state/
+/files/
 bot.log
 .venv/
 __pycache__/
 *.bak-*
 # the bot's own mind: grown on the machine, never pushed (template/ holds the starting point)
-SOUL.md
-memory/
-people/
+/SOUL.md
+/memory/
+/people/

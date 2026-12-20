@@ -13,6 +13,13 @@ from typing import Callable
 from common import CLAUDE_BIN, CLEAN_ENV, claude_auth_env
 
 
+def session_exists(sid: str) -> bool:
+    """Claude Code keeps each session as ~/.claude/projects/<cwd slug>/<id>.jsonl; resuming a missing one fails."""
+    from pathlib import Path
+    root = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
+    return any(root.glob(f"*/{sid}.jsonl"))
+
+
 class ClaudeProc:
     def __init__(self, label: str, args: list[str], cwd: str, env: dict[str, str],
                  on_result: Callable[[str, bool, bool], None], on_exit: Callable[[int], None] | None = None,
@@ -20,6 +27,8 @@ class ClaudeProc:
         self.label = label
         self.auth = auth  # False: env carries its own endpoint/key (the local model), so no Claude token
         self.cmd = [CLAUDE_BIN, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", *args]
+        if resume and not session_exists(resume):  # saved but never written (a crash before the first turn)
+            resume, session_id = None, resume
         if resume:
             self.cmd += ["--resume", resume]
         elif session_id:  # fixed id up front, so a crash before the first answer is still resumable

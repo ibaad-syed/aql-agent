@@ -31,5 +31,6 @@ for t in $targets; do
       && ok=$((ok+1)) || failed+=("$host")
   fi
 done
+[ "$ok" -gt 0 ] && { mkdir -p "$HERE/state"; printf '{"last_ok": "%s", "targets_ok": %s}\n' "$(date -Iseconds)" "$ok" > "$HERE/state/backup.json"; }
 [ "$ok" -gt 0 ] || echo "BRAIN: backup of my mind failed on every target (${failed[*]}); nothing was saved off this Pi"
 exit 0

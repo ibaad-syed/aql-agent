@@ -81,7 +81,8 @@ def brain_prompt() -> str:
 
 
 DREAM = f"""Dreaming (nightly). This is your time to reflect and grow, not to report.
-1. Go over the recent journal in {JOURNAL_DIR} (an index of what happened; full transcripts of your sessions and
+1. Go over the journal since the last dream in {JOURNAL_DIR}: you run just after midnight, so that's mostly
+   YESTERDAY's file plus the start of today's (an index of what happened; full transcripts of your sessions and
    workers are in ~/.claude/projects/ if you need details) and fold what matters into long-term memory in
    {MEMORY_DIR}: people, what they care about, decisions, open promises, things you learned about the world and about
    this machine. Update or remove stale notes; keep MEMORY.md a short index. Keep {MEMORY_DIR}/open-loops.md current

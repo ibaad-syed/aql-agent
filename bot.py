@@ -20,6 +20,7 @@ from pathlib import Path
 from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 
+import shadow
 from agent import Api, Brain, Convs, Scheduler, Slack, Workers
 from common import (BOT_NAME, IS_BOT_TOKEN, LOCAL_BRAIN_MODEL, ADMINS, ALLOWED_BOTS, ADMINS_FILE, ALLOWED, APP_TOKEN, FILES_DIR, OTHERS_PERMISSION_MODE, OWNERS, PERMISSION_MODE,
                     USER_TOKEN, WORK_DIR, JsonState, SlackNames, conv_id, journal)
@@ -214,6 +215,15 @@ def process(event: dict, offline: bool = False) -> None:
         stopped = workers.stop_conv(conv)
         note = f"\n[system: they said stop; interrupted workers in this conv: {', '.join(stopped) or 'none were running'}]"
     journal(f"[{where} {conv}] {names.user(user)}: {clean}" + (f" (+{len(files)} file(s))" if files else ""))
+    if shadow.enabled():  # shadow mode: a local model's reply-or-skip guess, logged only (never affects the reply)
+        try:
+            plain = lambda n: re.sub(r"\s*<@\w+>", "", n)
+            shadow.observe(conv, "dm" if channel_type == "im" else "thread" if thread_ts and thread_ts != event["ts"] else "channel",
+                           "admin" if user in ADMINS else "peer bot" if user in ALLOWED_BOTS else "other", clean,
+                           plain(where), plain(names.user(user)), mentioned,
+                           any(m != SELF_ID for m in re.findall(r"<@(\w+)", text)))
+        except Exception as e:  # never let the shadow break a reply
+            print(f"[shadow] skipped: {e!r}")
     brain.deliver(f"{header}\n{context}{body}{note}", conv, human=True)
 
 

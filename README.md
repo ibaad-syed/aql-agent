@@ -142,6 +142,20 @@ training, big models) and for a computer's own files and apps. Remote workers do
   (every 10 min: after an idle hour, one proactive pass).
 - `.gitignore` keeps `SOUL.md`, `memory/`, `people/`, `state/`, `files/` and `.env` out of git.
 
+## Shadow mode (optional)
+A small local model can guess, for every message that reaches the brain, whether the bot should reply or stay quiet,
+and the bot logs that guess next to what the brain really did. It has **no effect on replies**: the guess runs in a
+background thread, is skipped when free RAM is under 1.5 GB, and every error is swallowed.
+- Turn it on with `SHADOW_MODEL=<ollama model>` in `.env` (empty = off), then restart. The model gets the system
+  prompt in `shadow.py` and a user line like `[DM with Dana] Dana: text`, and must answer `REPLY...` or `NO_REPLY`
+  (a model fine-tuned for that; a general chat model will be near chance).
+- A rule checker (`shadow.check`) derives its own verdict from the message (question or @-mention = REPLY, ack or
+  talk between others = NO_REPLY, else UNSURE) and is logged next to the model's answer.
+- `state/shadow.jsonl` holds metadata only (time, conversation id, venue, sender kind, model answer, checker verdict,
+  latency, and at turn end whether the brain posted); never message text.
+- `tools/shadow-report [days]` joins the two: agreement, false and missed replies, how often the checker escalates
+  and how many wrong model answers it would have caught. Tests: `python3 tests/test_shadow.py`.
+
 ## Files
 - `bot.py`: Slack intake (Socket Mode), filters, 👀, `stop`, admin and brain commands, catch-up after downtime.
 - `agent.py`: `Brain` (model switch), `Workers` (cap), `Scheduler` (cron / every / once, script jobs), control API.

@@ -19,6 +19,7 @@ from claude_proc import ClaudeProc
 import remote
 from common import (CLEAN_ENV, FILES_DIR, STATE_DIR, ADMINS, API_PORT, BRAIN_MODEL, HERE, WORKER_MODEL, MEMORY_DIR, OTHERS_PERMISSION_MODE, USE_CHROME, WORK_DIR, JsonState, BOT_NAME, MAX_WORKERS, LOCAL_BRAIN_MODEL, IS_BOT_TOKEN,
                     OWNERS, PERMISSION_MODE, _token, chunks, conv_id, journal, mode_for, parse_conv, to_mrkdwn)
+import shadow
 from prompts import NO_REPLY, DREAM, brain_prompt, worker_prompt
 
 API_URL = f"http://127.0.0.1:{API_PORT}/api"
@@ -247,6 +248,9 @@ class Brain:
             self.retries = 0
             return
         self.retries = 0
+        if shadow.enabled():  # shadow mode: log whether the brain spoke in each conversation (before the fallback post)
+            spoke = bool(text) and text != NO_REPLY and not text.endswith(NO_REPLY) and not text.startswith(NO_REPLY) and len(convs) == 1
+            shadow.turn_end(convs, {c: spoke or self.posted.get(c, 0) >= started for c in convs})
         # Fallback: a final text answer for a single conversation that the brain didn't post itself
         if text and text != NO_REPLY and not text.endswith(NO_REPLY) and not text.startswith(NO_REPLY) and len(convs) == 1:
             conv = next(iter(convs))

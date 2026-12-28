@@ -17,7 +17,7 @@ from answer_guard import NUDGE, is_non_answer
 import slackio
 from claude_proc import ClaudeProc
 import remote
-from common import (CLEAN_ENV, FILES_DIR, STATE_DIR, ADMINS, API_PORT, BRAIN_MODEL, HERE, WORKER_MODEL, MEMORY_DIR, OTHERS_PERMISSION_MODE, USE_CHROME, WORK_DIR, JsonState, BOT_NAME, MAX_WORKERS, LOCAL_BRAIN_MODEL, IS_BOT_TOKEN,
+from common import (ADMIN_DM_WINDOW_H, CLEAN_ENV, FILES_DIR, STATE_DIR, ADMINS, API_PORT, BRAIN_MODEL, HERE, WORKER_MODEL, MEMORY_DIR, OTHERS_PERMISSION_MODE, USE_CHROME, WORK_DIR, JsonState, BOT_NAME, MAX_WORKERS, LOCAL_BRAIN_MODEL, IS_BOT_TOKEN,
                     OWNERS, PERMISSION_MODE, _token, chunks, conv_id, journal, mode_for, parse_conv, to_mrkdwn)
 import shadow
 from prompts import NO_REPLY, DREAM, brain_prompt, worker_prompt
@@ -127,7 +127,7 @@ class Convs:
 
     def mode_for_request(self, conv: str, user: str) -> tuple[str, str]:
         """Permission mode for work requested in `conv` on behalf of `user`, plus a reason when downgraded.
-        Admin only if the admin actually wrote in this conversation in the last 12h and, in shared conversations,
+        Admin only if the admin actually wrote in this conversation recently (12h; ADMIN_DM_WINDOW_H in a 1:1 DM) and, in shared conversations,
         nobody without admin rights spoke after them (so they can't borrow the admin's access)."""
         if user not in ADMINS:
             return OTHERS_PERMISSION_MODE, ""
@@ -135,8 +135,11 @@ class Convs:
         if not c:
             return OTHERS_PERMISSION_MODE, f"<@{user}> hasn't written in {conv}"
         mine = [ts for ts, u in c["senders"] if u == user]
-        if not mine or time.time() - mine[-1] > 12 * 3600:
-            return OTHERS_PERMISSION_MODE, f"<@{user}> hasn't written in {conv} in the last 12h"
+        # A 1:1 DM can't be borrowed by anyone else, so it may trust an older message (ADMIN_DM_WINDOW_H, e.g. an
+        # owner who only talks on weekends); shared conversations keep the short window.
+        hours = ADMIN_DM_WINDOW_H if c["kind"] == "im" else 12
+        if not mine or time.time() - mine[-1] > hours * 3600:
+            return OTHERS_PERMISSION_MODE, f"<@{user}> hasn't written in {conv} in the last {hours:g}h"
         if c["kind"] != "im" and any(ts > mine[-1] and u not in ADMINS for ts, u in c["senders"]):
             return OTHERS_PERMISSION_MODE, "someone without admin rights wrote after them in this conversation"
         return mode_for(user), ""

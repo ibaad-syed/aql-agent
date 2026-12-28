@@ -35,6 +35,8 @@ APP_TOKEN = os.environ["SLACK_APP_TOKEN"]  # xapp-...
 ALLOWED = {u.strip() for u in os.environ.get("ALLOWED_USER_IDS", "").split(",") if u.strip()}
 # Other agents (bot users) whose messages reach the brain like a person's (non-admin). Everything else with a bot_id is ignored.
 ALLOWED_BOTS = {u.strip() for u in os.environ.get("ALLOWED_BOT_USER_IDS", "").split(",") if u.strip()}
+# How long an admin's last message in a 1:1 DM keeps their workers at admin rights (hours). Shared conversations: 12.
+ADMIN_DM_WINDOW_H = float(os.environ.get("ADMIN_DM_WINDOW_H", "12") or 12)
 WORK_DIR = os.path.expanduser(os.environ.get("WORK_DIR", "~"))  # where the brain and workers start
 # Owners come from .env and can't be revoked; admins granted from Slack ("grant @user") persist in admins.json
 OWNERS = {u.strip() for u in os.environ.get("ADMIN_USER_IDS", "").split(",") if u.strip()}

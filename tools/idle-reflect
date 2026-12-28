@@ -4,7 +4,8 @@
 Script-mode job (every 10 min, built in). Prints one BRAIN: line when ALL hold:
   - no worker is running (state/workers.json status "running")
   - nothing was journaled for IDLE_MIN minutes (memory/journal/<today>.md mtime)
-  - the last proactive pass started at least COOLDOWN_H hours ago (state/idle-reflect.json)
+  - the last proactive pass started at least COOLDOWN_H hours ago (state/idle-reflect.json); 8 h after a day
+    with no human message, 24 h after three days
 The brain then decides what to do (memory/proactive.md, which it writes itself). --dry-run prints the decision only.
 """
 import json
@@ -33,10 +34,20 @@ idle_min = (now - last_activity) / 60
 
 state = json.loads(STATE.read_text()) if STATE.exists() else {}
 since_last_h = (now - state.get("last_pass", 0)) / 3600
+# Back off when nobody has written in a while (a quiet week shouldn't cost 8 brain turns a day).
+try:
+    convs = json.loads((HERE / "state" / "convs.json").read_text())
+    last_human = max((float(ts) for c in convs.values() if isinstance(c, dict) for ts, _u in c.get("senders", [])),
+                     default=0)
+except Exception:
+    last_human = now  # unknown: behave as before
+silent_h = (now - last_human) / 3600
+cooldown = COOLDOWN_H if silent_h < 24 else 8 if silent_h < 72 else 24
 
-ok = not running and idle_min >= IDLE_MIN and since_last_h >= COOLDOWN_H
+ok = not running and idle_min >= IDLE_MIN and since_last_h >= cooldown
 if dry:
-    print(f"running={running} idle={idle_min:.0f}m since_last_pass={since_last_h:.1f}h -> {'FIRE' if ok else 'wait'}")
+    print(f"running={running} idle={idle_min:.0f}m since_last_pass={since_last_h:.1f}h silent={silent_h:.0f}h "
+          f"cooldown={cooldown}h -> {'FIRE' if ok else 'wait'}")
     sys.exit(0)
 if ok:
     state["last_pass"] = now

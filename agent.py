@@ -427,7 +427,10 @@ class Workers:
         if rec.get("machine"):  # another computer, over ssh (remote.py): no MCP tools there, aql-say for progress
             m = rec["machine"]
             prompt = args[args.index("--append-system-prompt") + 1] + remote_note(m)
-            args = [a for a in args if a != "--chrome"]
+            if not remote.is_gui(m):
+                args = [a for a in args if a != "--chrome"]
+            elif "--chrome" not in args:  # a GUI-session machine (machines.json "gui": true) always gets browser control
+                args.append("--chrome")
             i = args.index("--append-system-prompt")
             del args[i:i + 2]
             ssh_argv, info = remote.prepare(m, name, prompt, {"AGENT_TOKEN": env["AGENT_TOKEN"], "WORKER_NAME": name},

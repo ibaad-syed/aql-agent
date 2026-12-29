@@ -136,6 +136,8 @@ def prepare(name: str, worker: str, system_prompt: str, env: dict[str, str], api
     port = random.randint(20000, 59999)
     api = f"http://127.0.0.1:{port}/api"
     put(name, f"{home}/{REMOTE_ROOT}/bin/aql-say", SAY, mode="700")
+    if m.get("gui"):
+        put(name, f"{home}/{REMOTE_ROOT}/bin/aql-gui-run", GUI_RUN, mode="700")
     put(name, f"{d}/system.md", system_prompt)
     put(name, f"{d}/settings.json", json.dumps({"env": {**env, "AGENT_API": api}}))
     argv = ["ssh", *SSH_OPTS, "-T", "-o", "ExitOnForwardFailure=yes",
@@ -143,6 +145,39 @@ def prepare(name: str, worker: str, system_prompt: str, env: dict[str, str], api
     wd = m.get("dir") or "~/aql-work"
     workdir = home + wd[1:] if wd.startswith("~") else wd
     return argv, {"home": home, "dir": d, "workdir": workdir, "port": port}
+
+
+def is_gui(name: str) -> bool:
+    """A machine whose workers run in the user's GUI (Aqua) login session through launchd, so Claude Code can use the
+    keychain login and the Claude in Chrome extension (--chrome). Over plain ssh a Mac's keychain is locked and a
+    long-lived token turns browser control off."""
+    return bool(machine(name).get("gui"))
+
+
+GUI_RUN = r'''#!/bin/sh
+# aql-gui-run <worker dir> <workdir> <path> <claude args...>: run claude as a launchd job in the GUI session, with
+# its stdin/stdout piped through fifos to this ssh session. Stops the job when ssh ends.
+d=$1; wd=$2; pth=$3; shift 3
+n=$(basename "$d"); label="ai.aql.w.$n"; u=$(id -u)
+io="$d/io"; rm -rf "$io"; mkdir -p "$io"; mkfifo "$io/in" "$io/out"
+{ echo '#!/bin/sh'; echo "export PATH=$pth:\$PATH"; echo "cd $wd || exit 1"
+  printf 'exec'; for a in "$@"; do printf " '%s'" "$(printf %s "$a" | sed "s/'/'\\\\''/g")"; done
+  echo " <'$io/in' >'$io/out' 2>'$io/err'"; } > "$io/run.sh"
+chmod 700 "$io/run.sh"
+cat > "$io/job.plist" <<EOP
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>$label</string><key>ProgramArguments</key><array><string>$io/run.sh</string></array><key>RunAtLoad</key><true/></dict></plist>
+EOP
+cleanup() { launchctl bootout "gui/$u/$label" >/dev/null 2>&1; rm -rf "$io"; }
+trap cleanup EXIT HUP TERM INT
+launchctl bootout "gui/$u/$label" >/dev/null 2>&1
+launchctl bootstrap "gui/$u" "$io/job.plist" || exit 1
+cat "$io/out" &
+r=$!
+cat <&0 > "$io/in"  # stdin ends when the bot's ssh ends: give claude a moment to finish, then stop the job
+for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 $r 2>/dev/null || break; sleep 1; done
+[ -s "$io/err" ] && tail -c 2000 "$io/err" >&2
+exit 0
+'''
 
 
 def wants_token(name: str) -> bool:
@@ -155,6 +190,11 @@ def command(name: str, info: dict, claude_args: list[str]) -> str:
     claude = m.get("claude") or "claude"
     args = [*claude_args, "--append-system-prompt-file", f"{info['dir']}/system.md", "--settings", f"{info['dir']}/settings.json"]
     wd = shlex.quote(info["workdir"])
+    if is_gui(name):  # launchd job in the GUI session; fifos carry the stream-json pipe (see GUI_RUN)
+        extra = m.get("path") or "$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"
+        pth = f"{extra}:{info['home']}/{REMOTE_ROOT}/bin:/usr/bin:/bin"
+        return (_path_prefix(m) + f"exec sh {shlex.quote(info['home'] + '/' + REMOTE_ROOT + '/bin/aql-gui-run')} "
+                f"{shlex.quote(info['dir'])} {wd} {shlex.quote(pth)} {claude} " + " ".join(shlex.quote(a) for a in args))
     auth = "IFS= read -r CLAUDE_CODE_OAUTH_TOKEN; export CLAUDE_CODE_OAUTH_TOKEN; " if wants_token(name) else ""
     return (_path_prefix(m) + auth + f"export PATH={shlex.quote(info['home'] + '/' + REMOTE_ROOT + '/bin')}:$PATH; "
             f"mkdir -p {wd} && cd {wd} && exec {claude} " + " ".join(shlex.quote(a) for a in args))

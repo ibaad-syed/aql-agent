@@ -14,6 +14,7 @@ from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from answer_guard import NUDGE, is_non_answer
+import channels
 import slackio
 from claude_proc import ClaudeProc
 import remote
@@ -94,6 +95,9 @@ class Slack:
         self.client = client
 
     def post(self, conv: str, text: str) -> None:
+        if channels.is_foreign(conv):  # another platform (wa:...): its adapter formats, chunks, journals and sends
+            channels.send(conv, text)
+            return
         channel, thread = parse_conv(conv)
         if IS_BOT_TOKEN:
             journal(f"[{conv}] you: {text}")
@@ -569,6 +573,8 @@ class Workers:
     def _worker_posted_since(conv: str, name: str, since: float) -> bool:
         """Did worker `name` post (its `name`-tagged slack_say) in conv after `since`? Fails open (False)."""
         try:
+            if channels.is_foreign(conv):
+                return False
             channel, thread = parse_conv(conv)
             c = slackio.client()
             msgs = (c.conversations_replies(channel=channel, ts=thread, limit=200)["messages"] if thread
@@ -1009,8 +1015,9 @@ class Api:
 
     def mode(self, caller: tuple[str, str], conv: str, user: str) -> tuple[str, str]:
         """Permission for work the caller requests on behalf of `user`: never more than the caller itself has."""
-        if not re.fullmatch(r"U[A-Z0-9]+", user or ""):
-            raise ValueError("--for must be the Slack user id of the person who asked (like U…, from their profile)")
+        if not (re.fullmatch(r"U[A-Z0-9]+", user or "") or channels.is_platform_user(user or "")):
+            raise ValueError("--for must be the user id of the person who asked (like U… for Slack, or the user= value in a "
+                             "non-Slack message header)")
         if caller[0] == "worker":
             parent = self.workers.state.data[caller[1]]
             # (when both modes are the same, e.g. bypassPermissions in .env, that alone doesn't make it read-only)

@@ -151,7 +151,12 @@ def conv_id(channel: str, thread_ts: str | None) -> str:
     return f"{channel}/{thread_ts}" if thread_ts else channel
 
 
+PLATFORM_CONV = re.compile(r"[a-z]{2,10}:[^\s/]+")  # other platforms: "wa:+4915123456789" (see channels/); no threads
+
+
 def parse_conv(conv: str) -> tuple[str, str | None]:
+    if PLATFORM_CONV.fullmatch(conv):  # not Slack: the whole id is the "channel", there are no threads
+        return conv, None
     channel, _, thread = conv.partition("/")
     if not re.fullmatch(r"[A-Z0-9]+", channel):
         raise ValueError(f"bad conversation id {conv!r} (expected C123 or C123/1796141145.438979)")

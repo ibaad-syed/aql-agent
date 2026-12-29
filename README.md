@@ -111,6 +111,33 @@ DM the app in Slack: it answers. `sudo systemctl restart aql` and DM again: it a
   min before the first word). A reply takes ~15 min; the bot says so when you switch. It works for "are you there"
   and a shell check, not for real work.
 
+## WhatsApp (optional)
+Uses Meta's official WhatsApp Cloud API (no ban risk; replies inside the 24 h window are free up to 1,000 a month per
+number as of Dec 2026, so check Meta's pricing page before relying on it). Off unless all four `WHATSAPP_*` values in `.env` are set.
+
+1. **Meta app**: developers.facebook.com -> create an app (type Business) -> add the WhatsApp product. Create or pick a
+   WhatsApp Business account.
+2. **A number**: use Meta's free test number (only 5 pre-approved recipients), or add your own. A real number must not be
+   registered in the normal WhatsApp app.
+3. **Token**: Business settings -> System users -> make one, give it the app, generate a token with
+   `whatsapp_business_messaging` and `whatsapp_business_management` (permanent; the API-setup page token lasts 24 h).
+   Put it in `WHATSAPP_TOKEN`; the number's id (API setup page) in `WHATSAPP_PHONE_NUMBER_ID`; the app secret (App settings -> Basic)
+   in `WHATSAPP_APP_SECRET`; and make up `WHATSAPP_VERIFY_TOKEN`.
+4. **Public URL**: the bot listens on `127.0.0.1:18791/whatsapp` only. Expose just that with Tailscale Funnel
+   (enable Funnel for the tailnet first): `tailscale funnel --bg --set-path /whatsapp http://127.0.0.1:18791/whatsapp`
+   (check `tailscale funnel status`; the URL is `https://<machine>.<tailnet>.ts.net/whatsapp`).
+5. **Webhook**: WhatsApp -> Configuration -> callback URL = that URL, verify token = `WHATSAPP_VERIFY_TOKEN` -> Verify,
+   then subscribe to the `messages` field. Restart the bot: `bot.log` shows `[whatsapp] webhook listening`.
+6. **Who is who**: copy `channels/identities.example.json` to `state/identities.json` and list each person's ids
+   (`slack:U…`, `wa:+<country code><number>`). A number mapped to a person who has a Slack id gets that person's rights
+   (admin if they are an admin). Admin rights are never granted from WhatsApp, and `grant` / `use opus` etc. only work in Slack.
+   Numbers not in the file are *unknown*: answered read-only, at most `UNKNOWN_SENDER_MAX_PER_HOUR` messages an hour each, or
+   dropped with `UNKNOWN_SENDERS=ignore`. Admin over WhatsApp means a shell on your machine, so map only numbers you control.
+
+Conversation ids on other platforms look like `wa:+4915123456789` (Slack's stay `C123` / `C123/ts`); the brain's `slack_say`
+sends to them. WhatsApp has no threads or history reads. Tests: `python3 tests/test_channels.py` (fake webhook payloads, no account).
+New platforms are one file in `channels/` (see `channels/base.py`) plus a line in `channels/__init__.py`.
+
 ## Workers on other computers
 A worker can run on another computer (`worker_start machine=<name>`, `worker start --machine <name>`); the brain
 lists them with `machines()`. It is the same `claude -p` stream-json session as a local worker, run through

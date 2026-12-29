@@ -20,8 +20,10 @@ from pathlib import Path
 from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 
+import channels
 import shadow
 from agent import Api, Brain, Convs, Scheduler, Slack, Workers
+from channels.router import Router
 from common import (BOT_NAME, IS_BOT_TOKEN, LOCAL_BRAIN_MODEL, ADMINS, ALLOWED_BOTS, ADMINS_FILE, ALLOWED, APP_TOKEN, FILES_DIR, OTHERS_PERMISSION_MODE, OWNERS, PERMISSION_MODE,
                     USER_TOKEN, WORK_DIR, JsonState, SlackNames, conv_id, journal)
 
@@ -56,6 +58,18 @@ def first_seen(key: str) -> bool:
         seen.data["keys"] = (seen.data["keys"] + [key])[-3000:]
         seen.save()
         return True
+
+
+router = Router(brain, convs, workers, first_seen)
+
+
+def start_channels() -> None:
+    """Other messaging platforms (WhatsApp, ...): each starts only when its env vars are set."""
+    for ch in channels.enabled_channels():
+        try:
+            ch.start(lambda m, ch=ch: router.handle(ch, m))
+        except Exception as e:  # a broken adapter must never take Slack down
+            print(f"[{ch.name}] failed to start: {e!r}")
 
 
 def handle_admin_command(channel: str, thread_ts: str | None, text: str) -> bool:
@@ -312,6 +326,7 @@ if __name__ == "__main__":
     print(f"{BOT_NAME} (one brain + workers) as {SELF_ID} in {WORK_DIR} (team {TEAM_ID}); allowed: {', '.join(sorted(ALLOWED))}; "
           f"admins ({PERMISSION_MODE}): {', '.join(sorted(ADMINS)) or 'none'}; others: {OTHERS_PERMISSION_MODE}")
     api.serve()
+    start_channels()
     workers.recover()
     handler = SocketModeHandler(app, APP_TOKEN)
     handler.connect()

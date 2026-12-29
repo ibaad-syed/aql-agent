@@ -6,6 +6,7 @@ from pathlib import Path
 
 from slack_sdk import WebClient
 
+import channels
 from common import IS_BOT_TOKEN, USER_TOKEN, journal, parse_conv, to_mrkdwn
 
 _client: WebClient | None = None
@@ -19,6 +20,8 @@ def client() -> WebClient:
 
 
 def post(conv: str, text: str = "", files: list[str] | None = None) -> str:
+    if channels.is_foreign(conv):  # wa:... etc: route to that platform's adapter
+        return channels.send(conv, text, files)
     channel, thread = parse_conv(conv)
     if fake := os.environ.get("AGENT_FAKE_SLACK"):  # tests: write posts to a file instead of Slack
         with open(fake, "a") as f:
@@ -44,6 +47,8 @@ def post(conv: str, text: str = "", files: list[str] | None = None) -> str:
 
 
 def read(conv: str, limit: int = 30) -> str:
+    if channels.is_foreign(conv):
+        return "(reading history is not supported on this channel; only messages that reach you are visible)"
     channel, thread = parse_conv(conv)
     c = client()
     if thread:

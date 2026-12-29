@@ -1,4 +1,6 @@
-# AQL: one Claude across Slack, living on a Raspberry Pi
+# Aql: one Claude across Slack, living on a Raspberry Pi
+
+*Aql* (عقل, said "ah-kul") is Arabic for intellect: the mind's power to reason, from a root meaning to tie or bind.
 
 A Slack agent that runs on a small always-on computer. Every DM, group DM and channel thread its Slack app is part
 of streams into **one long-lived Claude Code session, the brain**. The brain answers small things itself and hands

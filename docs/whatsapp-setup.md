@@ -16,18 +16,36 @@ An AI agent can walk you through it: ask it to use the `setup-whatsapp` skill (`
 
 ## 1. In Meta's website (only you can do these)
 
-Screenshots: the images in `docs/img/whatsapp/` are added when available; the text is enough on its own.
+Meta renames these pages often; as of Dec 2026 they're called what's below. Secrets and IDs in the screenshots are
+masked as XXXX.
 
 1. Go to **developers.facebook.com**, log in with Facebook and **register as a developer** (phone code, email, role).
-2. **Create app** -> use case "Other" / type **Business** -> add the **WhatsApp** product. Meta creates a business
-   portfolio for you. On the "WhatsApp Business Platform" card press **Continue** and accept the terms.
-3. **WhatsApp -> API Setup** shows four things; copy them somewhere safe for the script:
-   - the **test phone number** and its **Phone number ID**
-   - the **WhatsApp Business Account ID** (WABA ID)
-   - a **temporary access token** (valid 24 hours; the script turns it into a ~60-day token)
-4. Same page, **"To" field -> Manage phone number list -> add your own number**. Meta sends a code by SMS or WhatsApp;
-   enter it. Up to 5 recipients can be verified on the test number.
+   Then **Create App**.
+
+   ![Meta apps list](img/whatsapp/01-apps.png)
+2. Pick the use case **"Connect with customers through WhatsApp"** (on an existing app: **Add use cases**). Meta creates
+   a business portfolio for you. On the "WhatsApp Business Platform" card press **Continue** and accept the terms.
+
+   ![App dashboard with the WhatsApp use case](img/whatsapp/02-add-whatsapp.png)
+3. **Use cases -> Connect on WhatsApp -> Customise -> Step 1. Try it out** shows what the script needs; copy it
+   somewhere safe:
+   - the **test phone number**, its **Phone Number ID** and the **Messaging account ID** (the WABA ID)
+   - a **temporary access token** (Generate token; valid 24 hours; the script turns it into a ~60-day token)
+
+   ![Step 1. Try it out: test number, IDs and token](img/whatsapp/03-api-setup.png)
+4. Same page, **Recipient -> add your own number**. Meta sends a code by SMS or WhatsApp; enter it. Up to 5 recipients
+   can be verified on the test number.
 5. **App settings -> Basic**: copy the **App ID** and the **App secret** (Show).
+
+   ![App settings, Basic: App ID and App secret](img/whatsapp/05-app-secret.png)
+6. You don't need to fill in **Step 2. Production setup -> Configure Webhooks** by hand: the script registers the
+   webhook through the API. Afterwards that page looks like this, with the **messages** field subscribed:
+
+   ![Configure Webhooks with messages subscribed](img/whatsapp/04-webhook.png)
+
+   Meta warns there that an unpublished app gets only test webhooks. In practice (Dec 2026), messages from numbers you
+   added as test recipients in step 4 did arrive while the app was unpublished. Publish the app before anyone else
+   writes to it.
 
 Never paste these into chat apps, commits or screenshots. The script reads them without echoing.
 

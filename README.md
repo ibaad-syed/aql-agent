@@ -112,6 +112,8 @@ DM the app in Slack: it answers. `sudo systemctl restart aql` and DM again: it a
   and a shell check, not for real work.
 
 ## WhatsApp (optional)
+**Guided setup: [docs/whatsapp-setup.md](docs/whatsapp-setup.md)** (`tools/setup-whatsapp` does the technical steps; `--check` verifies; an agent can follow `.claude/skills/setup-whatsapp/`). The manual steps below are the same thing by hand.
+
 Uses Meta's official WhatsApp Cloud API (no ban risk; replies inside the 24 h window are free up to 1,000 a month per
 number as of Dec 2026, so check Meta's pricing page before relying on it). Off unless all four `WHATSAPP_*` values in `.env` are set.
 

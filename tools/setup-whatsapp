@@ -1,0 +1,431 @@
+#!/usr/bin/env python3
+"""Set up (or check) the WhatsApp Cloud API channel. Standard library only; safe to re-run.
+
+  tools/setup-whatsapp            interactive: asks for what is missing, writes .env + state/identities.json,
+                                  exposes the webhook with Tailscale Funnel, registers it with Meta, sends a test
+  tools/setup-whatsapp --check    read-only health check of an existing setup (exit 1 if something is wrong)
+  tools/setup-whatsapp --yes      non-interactive: take everything from .env / the environment, never prompt
+
+You do the parts only a human can do first (Meta developer account, app, test recipient): docs/whatsapp-setup.md.
+Secrets are read without echo and are never printed or logged; this script prints only the last 4 characters of an id.
+Optional extra .env keys it uses: WHATSAPP_APP_ID, WHATSAPP_WABA_ID, WHATSAPP_OWNER_NUMBER, WHATSAPP_API_VERSION.
+"""
+import getpass
+import json
+import os
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent.parent
+ENV = HERE / ".env"
+STATE = Path(os.environ.get("AGENT_STATE_DIR") or HERE / "state")
+IDENT = STATE / "identities.json"
+GRAPH = "https://graph.facebook.com"
+ARGS = set(sys.argv[1:])
+CHECK, YES = "--check" in ARGS, "--yes" in ARGS
+if ARGS - {"--check", "--yes"}:
+    sys.exit(__doc__)
+
+problems = 0
+
+
+def ok(msg):
+    print(f"  ok    {msg}")
+
+
+def warn(msg):
+    print(f"  WARN  {msg}")
+
+
+def bad(msg):
+    global problems
+    problems += 1
+    print(f"  FAIL  {msg}")
+
+
+def step(msg):
+    print(f"\n== {msg}")
+
+
+def tail(v):
+    return "…" + v[-4:] if v else "(unset)"
+
+
+# ---------------------------------------------------------------- .env
+def read_env() -> dict:
+    out = {}
+    if ENV.exists():
+        for line in ENV.read_text().splitlines():
+            m = re.match(r"\s*([A-Z0-9_]+)\s*=\s*(.*)$", line)
+            if m:
+                out[m.group(1)] = m.group(2).strip().strip('"').strip("'")
+    return out
+
+
+def write_env(updates: dict) -> None:
+    """Set keys in place (keeps comments and other lines), appends new ones, chmod 600."""
+    lines = ENV.read_text().splitlines() if ENV.exists() else []
+    seen = set()
+    for i, line in enumerate(lines):
+        m = re.match(r"\s*([A-Z0-9_]+)\s*=", line)
+        if m and m.group(1) in updates:
+            lines[i] = f"{m.group(1)}={updates[m.group(1)]}"
+            seen.add(m.group(1))
+    new = [f"{k}={v}" for k, v in updates.items() if k not in seen]
+    if new:
+        lines += ["", "# added by tools/setup-whatsapp"] + new
+    ENV.write_text("\n".join(lines) + "\n")
+    ENV.chmod(0o600)
+
+
+cfg = {**read_env(), **{k: v for k, v in os.environ.items() if k.startswith("WHATSAPP_")}}
+VERSION = cfg.get("WHATSAPP_API_VERSION") or "v21.0"
+
+
+def ask(key: str, label: str, secret: bool = False, default: str = "") -> str:
+    """Existing value wins; otherwise prompt (no echo for secrets). With --yes a missing value stays empty."""
+    if cfg.get(key):
+        return cfg[key]
+    if YES or not sys.stdin.isatty():
+        return default
+    hint = f" [{default}]" if default else ""
+    v = (getpass.getpass if secret else input)(f"{label}{hint}: ").strip()
+    return v or default
+
+
+# ---------------------------------------------------------------- Graph API
+def graph(method: str, path: str, token: str = "", params: dict | None = None, form: dict | None = None,
+          body: dict | None = None) -> tuple[int, dict]:
+    url = f"{GRAPH}/{VERSION}/{path}"
+    if params:
+        url += "?" + urllib.parse.urlencode(params)
+    data, headers = None, {}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    if form is not None:
+        data = urllib.parse.urlencode(form).encode()
+    elif body is not None:
+        data, headers["Content-Type"] = json.dumps(body).encode(), "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return r.status, json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read() or b"{}")
+        except ValueError:
+            return e.code, {}
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        return 0, {"error": {"message": f"network: {e}"}}
+
+
+def err(j: dict) -> str:
+    e = j.get("error") or {}
+    return f"{e.get('message', 'unknown error')} (code {e.get('code', '?')})"
+
+
+def token_info(app_id: str, app_secret: str, token: str) -> dict | None:
+    code, j = graph("GET", "debug_token", params={"input_token": token, "access_token": f"{app_id}|{app_secret}"})
+    return j.get("data") if code == 200 else None
+
+
+def human(sec: int) -> str:
+    d = sec / 86400
+    return f"{d:.0f} days" if d >= 1.5 else f"{sec / 3600:.0f} hours"
+
+
+# ---------------------------------------------------------------- Tailscale
+def ts(*a) -> tuple[int, str]:
+    if not shutil.which("tailscale"):
+        return 127, "tailscale is not installed (https://tailscale.com/download)"
+    r = subprocess.run(["tailscale", *a], capture_output=True, text=True, timeout=60)
+    return r.returncode, (r.stdout + r.stderr).strip()
+
+
+def public_host() -> str:
+    code, out = ts("status", "--json")
+    try:
+        return json.loads(out)["Self"]["DNSName"].rstrip(".")
+    except Exception:
+        return ""
+
+
+def funnel_serves(port: str) -> bool:
+    code, out = ts("funnel", "status")
+    return code == 0 and "Funnel on" in out and f"127.0.0.1:{port}" in out
+
+
+def local_listening(port: str) -> bool:
+    try:
+        socket.create_connection(("127.0.0.1", int(port)), timeout=2).close()
+        return True
+    except OSError:
+        return False
+
+
+def verify_url(host: str, verify_token: str, retries: int = 1) -> bool:
+    """The same GET Meta makes: the webhook must echo hub.challenge."""
+    q = urllib.parse.urlencode({"hub.mode": "subscribe", "hub.verify_token": verify_token, "hub.challenge": "aql-ok"})
+    for i in range(retries):
+        try:
+            with urllib.request.urlopen(f"https://{host}/whatsapp?{q}", timeout=20) as r:
+                if r.read().decode() == "aql-ok":
+                    return True
+        except urllib.error.HTTPError as e:
+            if e.code == 403:
+                warn("the public URL answers 403: the running bot has a different WHATSAPP_VERIFY_TOKEN (restart it)")
+                return False
+        except Exception:
+            pass
+        if i + 1 < retries:
+            time.sleep(15)
+    return False
+
+
+def identity_for(number: str) -> str | None:
+    try:
+        for name, ids in json.loads(IDENT.read_text()).items():
+            if any(i.replace(" ", "") == f"wa:+{number}" for i in ids):
+                return name
+    except Exception:
+        pass
+    return None
+
+
+def digits(n: str) -> str:
+    return re.sub(r"\D", "", n)
+
+
+# ================================================================ CHECK
+def check() -> int:
+    step("Config (.env)")
+    need = ["WHATSAPP_TOKEN", "WHATSAPP_PHONE_NUMBER_ID", "WHATSAPP_APP_SECRET", "WHATSAPP_VERIFY_TOKEN"]
+    for k in need:
+        (ok if cfg.get(k) else bad)(f"{k} {'set' if cfg.get(k) else 'MISSING: the channel stays off'}")
+    port = cfg.get("WHATSAPP_WEBHOOK_PORT") or "18791"
+    if not all(cfg.get(k) for k in need):
+        return 1
+    tok, pid, secret = cfg["WHATSAPP_TOKEN"], cfg["WHATSAPP_PHONE_NUMBER_ID"], cfg["WHATSAPP_APP_SECRET"]
+    app_id, waba = cfg.get("WHATSAPP_APP_ID", ""), cfg.get("WHATSAPP_WABA_ID", "")
+
+    step("Token")
+    code, j = graph("GET", pid, tok, params={"fields": "display_phone_number,verified_name,quality_rating"})
+    if code == 200:
+        num = j.get("display_phone_number", "")
+        ok(f"token works; sending number ends …{num[-4:]}, quality {j.get('quality_rating', '?')}")
+    elif (j.get("error") or {}).get("code") == 190:
+        bad("token expired or invalid (error 190): renew it, see docs/whatsapp-setup.md > Token expiry")
+    else:
+        bad(f"phone number id lookup failed: {err(j)}")
+    if app_id:
+        info = token_info(app_id, secret, tok)
+        if info is None:
+            warn("could not inspect the token (wrong WHATSAPP_APP_ID or app secret?)")
+        elif not info.get("is_valid"):
+            bad("token is not valid")
+        else:
+            exp = info.get("expires_at", 0)
+            if not exp:
+                ok("token never expires (System User token)")
+            else:
+                left = exp - time.time()
+                (ok if left > 7 * 86400 else bad if left < 2 * 86400 else warn)(f"token expires in {human(left)}")
+            miss = {"whatsapp_business_messaging"} - set(info.get("scopes") or [])
+            if info.get("scopes") and miss:
+                bad(f"token lacks scope: {', '.join(sorted(miss))}")
+    else:
+        warn("WHATSAPP_APP_ID not set: token expiry not checked (re-run tools/setup-whatsapp to add it)")
+
+    step("Webhook registration at Meta")
+    if app_id:
+        code, j = graph("GET", f"{app_id}/subscriptions", params={"access_token": f"{app_id}|{secret}"})
+        subs = [s for s in j.get("data", []) if s.get("object") == "whatsapp_business_account"] if code == 200 else []
+        if subs and any(f.get("name") == "messages" for f in subs[0].get("fields", [])):
+            ok("app is subscribed to WhatsApp 'messages'")
+        elif code == 200:
+            bad("app has no whatsapp_business_account 'messages' subscription: run tools/setup-whatsapp")
+        else:
+            warn(f"could not read subscriptions: {err(j)}")
+    else:
+        warn("skipped (needs WHATSAPP_APP_ID)")
+    if waba:
+        code, j = graph("GET", f"{waba}/subscribed_apps", tok)
+        (ok if code == 200 and j.get("data") else bad)("the account (WABA) has the app installed" if code == 200 and j.get("data")
+                                                       else f"WABA has no subscribed app: {err(j) if code != 200 else 'empty list'}")
+    else:
+        warn("WHATSAPP_WABA_ID not set: skipped")
+
+    step("Public URL")
+    (ok if local_listening(port) else bad)(f"bot webhook listening on 127.0.0.1:{port}" if local_listening(port)
+                                           else f"nothing listens on 127.0.0.1:{port}: is the bot running?")
+    host = public_host()
+    if funnel_serves(port):
+        ok("Tailscale Funnel is on and points at the webhook")
+    else:
+        bad("Tailscale Funnel is not serving the webhook port (tailscale funnel status)")
+    if host and local_listening(port):
+        (ok if verify_url(host, cfg["WHATSAPP_VERIFY_TOKEN"]) else bad)(
+            "the public verify URL answers Meta's challenge" if verify_url(host, cfg["WHATSAPP_VERIFY_TOKEN"])
+            else "the public verify URL does not answer the challenge")
+
+    step("Who is who")
+    owner = digits(cfg.get("WHATSAPP_OWNER_NUMBER", ""))
+    try:
+        has_wa = any(i.startswith("wa:") for ids in json.loads(IDENT.read_text()).values() for i in ids)
+    except Exception:
+        has_wa = False
+    (ok if has_wa else warn)("state/identities.json maps at least one wa: number" if has_wa
+                             else "no wa: number in state/identities.json: every sender is 'unknown' (read-only)")
+    if owner and not identity_for(owner):
+        warn("WHATSAPP_OWNER_NUMBER is not in state/identities.json")
+    print(f"\n{'ALL GOOD' if not problems else str(problems) + ' problem(s)'}")
+    return 1 if problems else 0
+
+
+# ================================================================ SETUP
+def setup() -> int:
+    print("WhatsApp setup. Do the Meta steps first (docs/whatsapp-setup.md). Ctrl-C any time; re-running is safe.")
+    step("1/6 Values from Meta")
+    app_id = ask("WHATSAPP_APP_ID", "App ID (App settings > Basic)")
+    secret = ask("WHATSAPP_APP_SECRET", "App secret (App settings > Basic > Show)", secret=True)
+    waba = ask("WHATSAPP_WABA_ID", "WhatsApp Business Account ID (WhatsApp > API Setup)")
+    pid = ask("WHATSAPP_PHONE_NUMBER_ID", "Phone number ID (WhatsApp > API Setup)")
+    tok = ask("WHATSAPP_TOKEN", "Access token (the temporary 24 h one is fine, it is exchanged next)", secret=True)
+    owner = digits(ask("WHATSAPP_OWNER_NUMBER", "Your own WhatsApp number with country code, digits only (a verified test recipient)"))
+    name = ask("_OWNER_NAME", "Your name in identities.json (lowercase)", default="owner") if not identity_for(owner) else identity_for(owner)
+    slack_id = ""
+    if owner and not identity_for(owner) and not (YES or not sys.stdin.isatty()):
+        slack_id = input("Your Slack member id, if you use the Slack side too (U…, blank to skip): ").strip()
+    missing = [k for k, v in {"app id": app_id, "app secret": secret, "phone number id": pid, "token": tok}.items() if not v]
+    if missing:
+        print(f"Missing: {', '.join(missing)}. Nothing written.")
+        return 2
+    verify = cfg.get("WHATSAPP_VERIFY_TOKEN") or secrets.token_urlsafe(18)
+    port = cfg.get("WHATSAPP_WEBHOOK_PORT") or "18791"
+
+    step("2/6 Token")
+    info = token_info(app_id, secret, tok)
+    if info is None:
+        bad("Meta rejected the token or app id/secret: check them (nothing written)")
+        return 1
+    exp = info.get("expires_at", 0)
+    if exp and exp - time.time() < 3 * 86400:
+        print(f"  token expires in {human(exp - time.time())}: exchanging for a ~60-day one")
+        code, j = graph("GET", "oauth/access_token", params={"grant_type": "fb_exchange_token", "client_id": app_id,
+                                                              "client_secret": secret, "fb_exchange_token": tok})
+        if code == 200 and j.get("access_token"):
+            tok = j["access_token"]
+            ok("exchanged (renew again before it lapses; a System User token never expires: see the guide)")
+        else:
+            warn(f"exchange failed ({err(j)}); keeping the current token")
+    else:
+        ok("token is long-lived or permanent")
+
+    step("3/6 Write .env and state/identities.json")
+    upd = {"WHATSAPP_TOKEN": tok, "WHATSAPP_PHONE_NUMBER_ID": pid, "WHATSAPP_APP_SECRET": secret,
+           "WHATSAPP_VERIFY_TOKEN": verify, "WHATSAPP_WEBHOOK_PORT": port, "WHATSAPP_APP_ID": app_id}
+    if waba:
+        upd["WHATSAPP_WABA_ID"] = waba
+    if owner:
+        upd["WHATSAPP_OWNER_NUMBER"] = owner
+    write_env(upd)
+    ok(f".env updated (chmod 600): token {tail(tok)}, phone id {tail(pid)}")
+    if owner and not identity_for(owner):
+        STATE.mkdir(exist_ok=True)
+        data = json.loads(IDENT.read_text()) if IDENT.exists() else {}
+        data.setdefault(name, [])
+        data[name] = data[name] + ([f"slack:{slack_id}"] if slack_id and f"slack:{slack_id}" not in data[name] else []) + [f"wa:+{owner}"]
+        IDENT.write_text(json.dumps(data, indent=2) + "\n")
+        ok(f"mapped wa:+…{owner[-4:]} to '{name}'")
+    elif owner:
+        ok("your number is already in identities.json")
+
+    step("4/6 Public URL (Tailscale Funnel)")
+    if funnel_serves(port):
+        ok("Funnel already serves the webhook")
+    else:
+        for cmd in (["funnel", "--bg", port], None):
+            code, out = ts(*cmd) if cmd else (1, "")
+            if cmd is None:
+                r = subprocess.run(["sudo", "-n", "tailscale", "funnel", "--bg", port], capture_output=True, text=True)
+                code, out = r.returncode, r.stdout + r.stderr
+            link = re.search(r"https://login\.tailscale\.com/\S+", out)
+            if code == 0 and "Funnel on" in out or funnel_serves(port):
+                break
+            if link:
+                print(f"  Funnel is not enabled for your tailnet. A tailnet admin must open this link once:\n    {link.group(0)}")
+                if not (YES or not sys.stdin.isatty()):
+                    input("  Press Enter when done... ")
+                    continue
+        if funnel_serves(port):
+            ok("Funnel on")
+        else:
+            bad("could not turn Funnel on: run `sudo tailscale funnel --bg " + port + "` yourself and re-run this script")
+            return 1
+    host = public_host()
+    if not host:
+        bad("could not read this machine's Tailscale DNS name")
+        return 1
+    cb = f"https://{host}/whatsapp"
+    print(f"  callback URL: {cb}")
+
+    step("5/6 Register the webhook with Meta")
+    if not local_listening(port):
+        print("  The bot must be running with the new .env so it can answer Meta's check. Restart it now"
+              " (e.g. `sudo systemctl restart aql`, or however you run it), then wait for '[whatsapp] webhook listening'.")
+        if not (YES or not sys.stdin.isatty()):
+            input("  Press Enter when it is up... ")
+    registered = False
+    for attempt in range(6):  # a brand-new Funnel DNS name needs 30-60 s before Meta can resolve it
+        code, j = graph("POST", f"{app_id}/subscriptions", form={
+            "object": "whatsapp_business_account", "callback_url": cb, "verify_token": verify, "fields": "messages",
+            "access_token": f"{app_id}|{secret}"})
+        if code == 200 and j.get("success", True):
+            registered = True
+            break
+        msg = err(j)
+        if re.search(r"resolve host|timed out|could not be validated|callback url", msg, re.I) and attempt < 5:
+            print(f"  Meta could not reach the URL yet ({msg[:90]}). New DNS names take 30-60 s; retrying in 20 s...")
+            time.sleep(20)
+            continue
+        break
+    if not registered:
+        bad(f"webhook registration failed: {err(j)}. Is the bot running with the new .env? Does `--check` pass the public URL test?")
+        return 1
+    ok("webhook registered (field: messages)")
+    if waba:
+        code, j = graph("POST", f"{waba}/subscribed_apps", tok)
+        (ok if code == 200 else bad)("app installed on the WhatsApp account" if code == 200 else f"subscribed_apps failed: {err(j)}")
+    else:
+        warn("no WABA id: skipped subscribed_apps (messages may not arrive); re-run with the ID")
+
+    step("6/6 Test message")
+    if owner:
+        code, j = graph("POST", f"{pid}/messages", tok, body={
+            "messaging_product": "whatsapp", "to": owner, "type": "template",
+            "template": {"name": "hello_world", "language": {"code": "en_US"}}})
+        if code == 200:
+            ok(f"hello_world template sent to …{owner[-4:]}. Reply to it on WhatsApp: the bot should answer.")
+        else:
+            bad(f"test send failed: {err(j)} (is that number a verified test recipient?)")
+    else:
+        warn("no owner number given: no test sent")
+    print("\nNext: restart the bot if you have not, message the number from WhatsApp, then run `tools/setup-whatsapp --check`.")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(check() if CHECK else setup())
+    except KeyboardInterrupt:
+        print("\ninterrupted; re-run any time")
+        sys.exit(130)
